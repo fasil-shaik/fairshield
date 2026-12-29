@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>FairShield Guard</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header>
+    <div class="brand">FairShield Guard</div>
+    <span id="gw-badge" class="badge badge-muted">Gateway: checking...</span>
+  </header>
+
+  <nav class="tabs">
+    <button id="tab-scan" class="tab active" type="button">Page Scan</button>
+    <button id="tab-gateway" class="tab" type="button">Gateway Guard</button>
+  </nav>
+
+  <section id="panel-scan" class="panel">
+    <button id="btn-scan" class="primary" type="button">Scan Active Tab</button>
+    <div id="scan-summary" class="summary hidden"></div>
+    <div id="scan-findings" class="findings"></div>
+  </section>
+
+  <section id="panel-gateway" class="panel hidden">
+    <label for="gw-url">Gateway URL</label>
+    <input id="gw-url" type="url" placeholder="http://127.0.0.1:7433" />
+
+    <label for="gw-token">Agent Bearer Token (local only)</label>
+    <input id="gw-token" type="password" placeholder="Paste agent token" />
+
+    <div class="row">
+      <button id="btn-save-gw" type="button">Save</button>
+      <button id="btn-ping-gw" type="button">Ping /healthz</button>
+    </div>
+
+    <hr />
+
+    <label for="tool-name">Test Tool Call (<code>/v1/evaluate</code>)</label>
+    <input id="tool-name" type="text" value="read_file" />
+
+    <label for="tool-args">Args (JSON)</label>
+    <textarea id="tool-args" rows="3">{"path":"../../etc/passwd"}</textarea>
+
+    <button id="btn-eval" class="primary" type="button">Evaluate Call</button>
+    <pre id="eval-output" class="output hidden"></pre>
+  </section>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

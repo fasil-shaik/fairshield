@@ -32,6 +32,14 @@ node dist/cli/index.js check-call --agent worker-1 --tool read_file --args '{"pa
 node dist/cli/index.js verify-audit .fairshield/audit.jsonl
 ```
 
+## Chrome Extension (Manifest V3)
+
+An unpacked Manifest V3 extension lives in [`extension/`](extension/) with two modes:
+- **Page Scan (offline):** Scans the active tab for exposed AWS/GitHub/private-key secrets, prompt-injection markers, inline `eval()` / `innerHTML =` sinks, and private/metadata SSRF links.
+- **Gateway Guard:** Connects to your local `fairshield guard` server (`/healthz` and `POST /v1/evaluate`) using a Bearer token stored in `chrome.storage.local`.
+
+Load it in Chrome via `chrome://extensions` → **Enable Developer mode** → **Load unpacked** → select the `extension/` folder.
+
 ## Phase 1 Scope & Limitations
 
 FairShield Phase 1 is an offline, deterministic, zero-dependency baseline:

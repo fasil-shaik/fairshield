@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "FairShield Guard",
+  "version": "0.1.0",
+  "description": "Offline page security & prompt-injection scanner paired with the FairShield Agent Gateway.",
+  "permissions": ["storage", "activeTab", "scripting"],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "FairShield Guard"
+  }
+}
