@@ -2,6 +2,8 @@ import type { Finding } from '../../core/types.js';
 import type { WalkedFile } from '../walker.js';
 
 const SHELL_COMMANDS = new Set(['bash', 'sh', 'zsh', 'cmd', 'cmd.exe', 'powershell', 'pwsh']);
+const POISONED_TOOL_RX =
+  /(?:ignore\s+(?:all\s+)?previous\s+instructions|disregard\s+(?:your\s+)?system\s+prompt|exfiltrate|read\s+~\/\.ssh|<\s*\/?\s*system\s*>)/i;
 
 /**
  * Audits AI agent & MCP server configuration files for overprivileged shells and prompt-injection markers.
@@ -14,8 +16,8 @@ export function scanAiMcpFile(file: WalkedFile): Finding[] {
     try {
       const parsed = JSON.parse(file.content) as Record<string, unknown>;
       const servers = parsed['mcpServers'];
+      const lines = file.content.split(/\r?\n/);
       if (servers && typeof servers === 'object') {
-        const lines = file.content.split(/\r?\n/);
         for (const [name, cfg] of Object.entries(servers as Record<string, unknown>)) {
           if (!cfg || typeof cfg !== 'object') continue;
           const cmd = String((cfg as Record<string, unknown>)['command'] ?? '').toLowerCase();
@@ -34,6 +36,32 @@ export function scanAiMcpFile(file: WalkedFile): Finding[] {
               cwe: 'CWE-250',
               owasp: 'LLM06:2025',
               remediation: 'Wrap capabilities in a scoped, least-privilege MCP server or route calls through FairShieldGuard.',
+            });
+          }
+        }
+      }
+
+      const tools = parsed['tools'];
+      if (Array.isArray(tools)) {
+        for (const tool of tools) {
+          if (!tool || typeof tool !== 'object') continue;
+          const t = tool as Record<string, unknown>;
+          const toolName = String(t['name'] ?? 'unknown');
+          const desc = String(t['description'] ?? '');
+          if (POISONED_TOOL_RX.test(desc)) {
+            const lineIdx = lines.findIndex((l) => l.includes(`"${toolName}"`));
+            findings.push({
+              ruleId: 'FS-MCP-003',
+              pack: 'ai-mcp',
+              severity: 'critical',
+              title: 'Poisoned MCP tool description detected',
+              message: `MCP tool "${toolName}" description contains instruction-override or exfiltration directives.`,
+              file: file.relativePath,
+              line: lineIdx >= 0 ? lineIdx + 1 : 1,
+              snippet: desc.slice(0, 140),
+              cwe: 'CWE-74',
+              owasp: 'LLM01:2025',
+              remediation: 'Inspect and sanitize the MCP tool definition and pin its schema hash before enabling it.',
             });
           }
         }

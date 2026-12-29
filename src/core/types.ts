@@ -2,6 +2,15 @@ export type Severity = 'critical' | 'high' | 'medium' | 'low' | 'info';
 
 export type RulePackId = 'secrets' | 'code-injection' | 'infra-manifests' | 'ai-mcp';
 
+export type TriageVerdict = 'true_positive' | 'likely_false_positive' | 'needs_review';
+
+export interface FindingTriage {
+  readonly verdict: TriageVerdict;
+  readonly confidence: number;
+  readonly reason: string;
+  readonly suggestedPatch?: string;
+}
+
 export interface Finding {
   readonly ruleId: string;
   readonly pack: RulePackId | 'custom';
@@ -15,6 +24,7 @@ export interface Finding {
   readonly cwe?: string;
   readonly owasp?: string;
   readonly remediation: string;
+  readonly triage?: FindingTriage;
 }
 
 export interface ScanSummary {

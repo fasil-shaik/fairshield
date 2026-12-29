@@ -22,6 +22,12 @@ export function formatConsole(result: ScanResult): string {
       if (f.snippet) {
         lines.push(`  Snippet:  ${f.snippet}`);
       }
+      if (f.triage) {
+        lines.push(`  AI Triage:${f.triage.verdict} (${Math.round(f.triage.confidence * 100)}%) — ${f.triage.reason}`);
+        if (f.triage.suggestedPatch) {
+          lines.push(`  Patch:    ${f.triage.suggestedPatch}`);
+        }
+      }
       lines.push(`  Fix:      ${f.remediation}`);
       lines.push('');
     }

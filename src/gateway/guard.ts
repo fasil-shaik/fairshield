@@ -130,6 +130,31 @@ export class FairShieldGuard {
     });
   }
 
+  /**
+   * Runs deterministic rules first, then an optional semantic/AI check.
+   * Guardrail: semantic evaluation can ONLY escalate an allowed call to deny; it can never override a deterministic deny.
+   */
+  async evaluateRequestWithSemanticCheck(
+    req: ToolCallRequest,
+    semanticEvaluator: (req: ToolCallRequest) => Promise<{ block: boolean; reason?: string }>,
+  ): Promise<GuardVerdict> {
+    const base = this.evaluateRequest(req);
+    if (!base.allowed) {
+      return base;
+    }
+    const sem = await semanticEvaluator({ ...req, args: (base.redactedPayload as Record<string, unknown>) ?? req.args });
+    if (sem.block) {
+      return this.finishRequest(req, {
+        decision: 'deny',
+        allowed: false,
+        reasons: [...base.reasons, sem.reason ?? 'Blocked by semantic policy check'],
+        ruleHits: [...base.ruleHits, 'FS-GW-SEMANTIC-DENY'],
+        ...(base.remainingQuota !== undefined ? { remainingQuota: base.remainingQuota } : {}),
+      });
+    }
+    return base;
+  }
+
   evaluateResponse(check: ToolResponseCheck): GuardVerdict {
     const gw = this.config.gateway;
     let payload = check.response;

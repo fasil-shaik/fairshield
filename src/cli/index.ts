@@ -11,8 +11,14 @@ import { startGatewayServer } from '../gateway/server.js';
 import { formatReport, type ReportFormat } from '../reporters/index.js';
 import { parseSarifToScanResult } from '../reporters/sarif.js';
 import { runExternalAdapters, type ExternalAdapterName } from '../scanner/adapters.js';
+import { triageFindingsWithAi } from '../scanner/ai-triage.js';
 import { scanPath } from '../scanner/index.js';
 import { queryOsvDependencies } from '../scanner/osv.js';
+import {
+  filterBaselinedFindings,
+  filterInlineSuppressions,
+  writeBaselineFile,
+} from '../scanner/suppressions.js';
 
 export interface CliIo {
   log: (msg: string) => void;
@@ -74,9 +80,12 @@ export async function runCli(
     const outputFile = getFlag(rest, '--output');
     const adaptersFlag = getFlag(rest, '--adapters');
     const useOsv = rest.includes('--osv');
+    const useAi = rest.includes('--ai');
+    const baselineFile = getFlag(rest, '--baseline');
+    const updateBaselineFile = getFlag(rest, '--update-baseline');
     const config = loadConfig(targetDir);
     const baseResult = await scanPath(targetDir, { config });
-    const extraFindings = [...baseResult.findings];
+    let extraFindings = [...baseResult.findings];
 
     if (adaptersFlag) {
       const names = adaptersFlag
@@ -93,15 +102,31 @@ export async function runCli(
       extraFindings.push(...osvFindings);
     }
 
-    const counts = { ...baseResult.summary.countsBySeverity };
-    if (extraFindings.length !== baseResult.findings.length) {
-      counts.critical = 0;
-      counts.high = 0;
-      counts.medium = 0;
-      counts.low = 0;
-      counts.info = 0;
-      for (const f of extraFindings) counts[f.severity]++;
+    extraFindings = filterInlineSuppressions(targetDir, extraFindings);
+
+    if (updateBaselineFile) {
+      writeBaselineFile(updateBaselineFile, extraFindings);
+      io.log(`Wrote baseline (${extraFindings.length} finding(s)) to ${updateBaselineFile}`);
     }
+
+    if (baselineFile) {
+      extraFindings = filterBaselinedFindings(baselineFile, extraFindings);
+    }
+
+    if (useAi) {
+      const provider = getFlag(rest, '--ai-provider') === 'openai' ? 'openai' : 'ollama';
+      const endpoint = getFlag(rest, '--ai-url');
+      const model = getFlag(rest, '--ai-model');
+      extraFindings = await triageFindingsWithAi(targetDir, extraFindings, {
+        provider,
+        ...(endpoint ? { endpoint } : {}),
+        ...(model ? { model } : {}),
+        ...(process.env['FAIRSHIELD_AI_API_KEY'] ? { apiKey: process.env['FAIRSHIELD_AI_API_KEY'] } : {}),
+      });
+    }
+
+    const counts = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
+    for (const f of extraFindings) counts[f.severity]++;
 
     const result: ScanResult = {
       ...baseResult,
