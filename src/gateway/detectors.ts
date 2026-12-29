@@ -50,10 +50,14 @@ export function detectPathTraversal(args: Record<string, unknown>, allowedRoots:
     if (!pathKeys.includes(key.toLowerCase()) || typeof val !== 'string') continue;
 
     let decoded = val;
-    try {
-      decoded = decodeURIComponent(val);
-    } catch {
-      // Keep original if malformed percent-encoding
+    for (let i = 0; i < 5; i++) {
+      try {
+        const next = decodeURIComponent(decoded);
+        if (next === decoded) break;
+        decoded = next;
+      } catch {
+        break;
+      }
     }
 
     if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(decoded) || decoded.startsWith('\\\\')) {
@@ -87,8 +91,24 @@ export function detectDangerousCommand(args: Record<string, unknown>): string | 
 
 function isPrivateOrMetadataHost(hostname: string): boolean {
   const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (h === 'localhost' || h === '::1' || h === '0.0.0.0' || h.endsWith('.local') || h.endsWith('.internal')) {
+  if (
+    h === 'localhost' ||
+    h === '::1' ||
+    h === '0.0.0.0' ||
+    h.startsWith('fc') ||
+    h.startsWith('fd') ||
+    h.startsWith('fe80:') ||
+    h.endsWith('.local') ||
+    h.endsWith('.internal')
+  ) {
     return true;
+  }
+  const v4Mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(h);
+  if (v4Mapped) {
+    const hi = parseInt(v4Mapped[1]!, 16);
+    const lo = parseInt(v4Mapped[2]!, 16);
+    const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+    return isPrivateOrMetadataHost(ipv4);
   }
   if (/^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h) || /^169\.254\./.test(h)) {
     return true;

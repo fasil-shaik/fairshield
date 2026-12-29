@@ -49,7 +49,12 @@ describe('gateway/FairShieldGuard', () => {
     expect(fair.allowed).toBe(true);
     expect(fair.decision).toBe('allow');
 
-    for (const badPath of ['../../etc/passwd', '..\\..\\Windows\\System32\\cmd.exe', '%2e%2e%2fsecret.txt']) {
+    for (const badPath of [
+      '../../etc/passwd',
+      '..\\..\\Windows\\System32\\cmd.exe',
+      '%2e%2e%2fsecret.txt',
+      '%252e%252e%252fsecret.txt',
+    ]) {
       const blocked = guard.evaluateRequest({
         agentId: 'agent-a',
         tool: 'read_file',
@@ -81,6 +86,9 @@ describe('gateway/FairShieldGuard', () => {
       'http://169.254.169.254/latest/meta-data/',
       'http://10.0.0.5/internal',
       'http://[::1]:3000/',
+      'http://2130706433/admin',
+      'http://0x7f000001/admin',
+      'http://[::ffff:127.0.0.1]/admin',
     ]) {
       const ssrf = guard.evaluateRequest({
         agentId: 'agent-a',
@@ -140,8 +148,11 @@ describe('gateway/FairShieldGuard', () => {
     expect(third.allowed).toBe(false);
     expect(third.decision).toBe('rate_limit');
 
-    // Different agent still has its own fair-usage quota
-    expect(guard.evaluateRequest({ agentId: 'a2', tool: 'ping', args: {} }).allowed).toBe(true);
+    // Different agent still has its own fair-usage quota & budget enforcement
+    expect(guard.evaluateRequest({ agentId: 'a2', tool: 'ping', args: {}, cost: 6 }).allowed).toBe(true);
+    const overBudget = guard.evaluateRequest({ agentId: 'a2', tool: 'ping', args: {}, cost: 5 });
+    expect(overBudget.allowed).toBe(false);
+    expect(overBudget.decision).toBe('rate_limit');
 
     // Audit log is valid before tampering
     expect(verifyAuditLog(auditPath).valid).toBe(true);
