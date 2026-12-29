@@ -1,0 +1,93 @@
+import { resolve } from 'node:path';
+import { createDefaultConfig } from '../core/config.js';
+import type { FairShieldConfig, Finding, ScanResult, Severity } from '../core/types.js';
+import { scanAiMcpFile } from './rules/ai-mcp.js';
+import { CODE_INJECTION_RULES } from './rules/code-injection.js';
+import { INFRA_REGEX_RULES, scanPackageJson } from './rules/infra-manifests.js';
+import { SECRETS_RULES } from './rules/secrets.js';
+import { runRegexRules, type RuleAdapter } from './rules/types.js';
+import { walkFiles } from './walker.js';
+
+export type { RuleAdapter } from './rules/types.js';
+
+export interface ScanOptions {
+  readonly config?: FairShieldConfig;
+  readonly adapters?: readonly RuleAdapter[];
+}
+
+const SEVERITY_ORDER: Record<Severity, number> = {
+  critical: 0,
+  high: 1,
+  medium: 2,
+  low: 3,
+  info: 4,
+};
+
+/**
+ * Scans a directory using FairShield's tech-agnostic rule packs and optional custom adapters.
+ */
+export async function scanPath(targetDir: string, options: ScanOptions = {}): Promise<ScanResult> {
+  const start = Date.now();
+  const rootDir = resolve(targetDir);
+  const config = options.config ?? createDefaultConfig(rootDir);
+  const enabled = new Set(config.scanner.enabledPacks);
+
+  const { files, skippedCount } = walkFiles(
+    rootDir,
+    config.scanner.ignorePatterns,
+    config.scanner.maxFileSizeBytes,
+  );
+
+  const findings: Finding[] = [];
+
+  for (const file of files) {
+    if (enabled.has('secrets')) {
+      findings.push(...runRegexRules(file, SECRETS_RULES));
+    }
+    if (enabled.has('code-injection')) {
+      findings.push(...runRegexRules(file, CODE_INJECTION_RULES));
+    }
+    if (enabled.has('infra-manifests')) {
+      findings.push(...runRegexRules(file, INFRA_REGEX_RULES));
+      findings.push(...scanPackageJson(file));
+    }
+    if (enabled.has('ai-mcp')) {
+      findings.push(...scanAiMcpFile(file));
+    }
+    if (options.adapters) {
+      for (const adapter of options.adapters) {
+        findings.push(...adapter.scanFile(file));
+      }
+    }
+  }
+
+  findings.sort((a, b) => {
+    const sevDiff = SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity];
+    if (sevDiff !== 0) return sevDiff;
+    const fileDiff = a.file.localeCompare(b.file);
+    return fileDiff !== 0 ? fileDiff : a.line - b.line;
+  });
+
+  const countsBySeverity: Record<Severity, number> = {
+    critical: 0,
+    high: 0,
+    medium: 0,
+    low: 0,
+    info: 0,
+  };
+  for (const f of findings) {
+    countsBySeverity[f.severity]++;
+  }
+
+  return {
+    rootDir,
+    timestamp: new Date().toISOString(),
+    findings,
+    summary: {
+      totalFilesScanned: files.length,
+      skippedFiles: skippedCount,
+      durationMs: Date.now() - start,
+      countsBySeverity,
+    },
+  };
+}

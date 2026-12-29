@@ -1,0 +1,108 @@
+import type { Finding } from '../../core/types.js';
+import type { WalkedFile } from '../walker.js';
+import type { RegexRuleSpec } from './types.js';
+
+export const INFRA_REGEX_RULES: readonly RegexRuleSpec[] = [
+  {
+    ruleId: 'FS-INF-001',
+    pack: 'infra-manifests',
+    severity: 'medium',
+    title: 'Container runs as root user',
+    message: 'Dockerfile explicitly switches to or runs as USER root.',
+    pattern: /^\s*USER\s+root\b/i,
+    fileFilter: (p) => /(?:^|\/)Dockerfile(?:\.[^/]+)?$/i.test(p),
+    cwe: 'CWE-250',
+    owasp: 'A05:2021',
+    remediation: 'Create and switch to a non-root user (e.g., USER node or USER 1001).',
+  },
+  {
+    ruleId: 'FS-INF-002',
+    pack: 'infra-manifests',
+    severity: 'critical',
+    title: 'Remote script piped directly into shell',
+    message: 'Piping curl/wget output into sh/bash executes unverified remote code.',
+    pattern: /\b(?:curl|wget)\b[^|\n]*\|\s*(?:ba)?sh\b/i,
+    cwe: 'CWE-829',
+    owasp: 'A08:2021',
+    remediation: 'Download the artifact, verify its SHA-256 checksum/signature, and then execute it.',
+  },
+  {
+    ruleId: 'FS-INF-005',
+    pack: 'infra-manifests',
+    severity: 'medium',
+    title: 'Insecure HTTP registry or download URL',
+    message: 'Unencrypted http:// registry or package URL detected in manifest.',
+    pattern: /http:\/\/(?:registry\.npmjs\.org|pypi\.org|repo\.maven\.apache\.org)/i,
+    cwe: 'CWE-319',
+    owasp: 'A02:2021',
+    remediation: 'Use https:// for all package registries and artifact downloads.',
+  },
+];
+
+/**
+ * Offline static hygiene checks for package.json manifests (unpinned versions, risky lifecycle scripts).
+ */
+export function scanPackageJson(file: WalkedFile): Finding[] {
+  if (!/(?:^|\/)package\.json$/i.test(file.relativePath)) return [];
+
+  let pkg: Record<string, unknown>;
+  try {
+    pkg = JSON.parse(file.content) as Record<string, unknown>;
+  } catch {
+    return [];
+  }
+
+  const findings: Finding[] = [];
+  const lines = file.content.split(/\r?\n/);
+
+  const findLine = (needle: string): number => {
+    const idx = lines.findIndex((l) => l.includes(needle));
+    return idx >= 0 ? idx + 1 : 1;
+  };
+
+  for (const depField of ['dependencies', 'devDependencies', 'optionalDependencies'] as const) {
+    const deps = pkg[depField];
+    if (!deps || typeof deps !== 'object') continue;
+    for (const [name, ver] of Object.entries(deps as Record<string, unknown>)) {
+      if (typeof ver === 'string' && (ver.trim() === '*' || ver.trim() === 'latest')) {
+        findings.push({
+          ruleId: 'FS-INF-003',
+          pack: 'infra-manifests',
+          severity: 'medium',
+          title: 'Unpinned wildcard/latest dependency version',
+          message: `Dependency "${name}" uses "${ver}", which allows unreviewed breaking or malicious updates.`,
+          file: file.relativePath,
+          line: findLine(`"${name}"`),
+          snippet: `"${name}": "${ver}"`,
+          cwe: 'CWE-1104',
+          owasp: 'A06:2021',
+          remediation: 'Pin an explicit semver range or exact version and commit a lockfile.',
+        });
+      }
+    }
+  }
+
+  const scripts = pkg['scripts'];
+  if (scripts && typeof scripts === 'object') {
+    for (const hook of ['preinstall', 'install', 'postinstall'] as const) {
+      const cmd = (scripts as Record<string, unknown>)[hook];
+      if (typeof cmd === 'string' && /\b(?:curl|wget|powershell|iex|Invoke-Expression|nc\s|bash\s+-c)\b/i.test(cmd)) {
+        findings.push({
+          ruleId: 'FS-INF-004',
+          pack: 'infra-manifests',
+          severity: 'high',
+          title: `Suspicious ${hook} lifecycle script`,
+          message: `Lifecycle script "${hook}" invokes network or shell execution commands.`,
+          file: file.relativePath,
+          line: findLine(`"${hook}"`),
+          snippet: `"${hook}": "${cmd.slice(0, 120)}"`,
+          cwe: 'CWE-506',
+          owasp: 'A08:2021',
+          remediation: 'Audit the lifecycle script and avoid running remote downloads during npm install.',
+        });
+      }
+    }
+  }
+
+  return findings;
+}

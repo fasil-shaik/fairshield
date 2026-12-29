@@ -1,0 +1,48 @@
+import type { RegexRuleSpec } from './types.js';
+
+export const SECRETS_RULES: readonly RegexRuleSpec[] = [
+  {
+    ruleId: 'FS-SEC-001',
+    pack: 'secrets',
+    severity: 'critical',
+    title: 'AWS Access Key ID exposed',
+    message: 'Hardcoded AWS Access Key ID detected in source file.',
+    pattern: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/,
+    cwe: 'CWE-798',
+    owasp: 'A07:2021',
+    remediation: 'Remove the hardcoded AWS key, rotate it in IAM, and load credentials from environment variables or a secrets manager.',
+  },
+  {
+    ruleId: 'FS-SEC-002',
+    pack: 'secrets',
+    severity: 'critical',
+    title: 'GitHub Personal Access Token exposed',
+    message: 'Hardcoded GitHub token detected in source file.',
+    pattern: /\bgh[pousr]_[A-Za-z0-9_]{36,}\b/,
+    cwe: 'CWE-798',
+    owasp: 'A07:2021',
+    remediation: 'Revoke the GitHub token immediately and inject it via CI/CD secrets or environment variables.',
+  },
+  {
+    ruleId: 'FS-SEC-003',
+    pack: 'secrets',
+    severity: 'critical',
+    title: 'Private key block committed',
+    message: 'PEM private key header detected in repository.',
+    pattern: /-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----/,
+    cwe: 'CWE-321',
+    owasp: 'A02:2021',
+    remediation: 'Remove the private key from version control, rotate the keypair, and store keys in a vault.',
+  },
+  {
+    ruleId: 'FS-SEC-004',
+    pack: 'secrets',
+    severity: 'high',
+    title: 'Generic hardcoded API secret or password',
+    message: 'Possible hardcoded secret/password assignment detected.',
+    pattern: /\b(?:api_key|apikey|secret_key|client_secret|db_password|password)\s*[:=]\s*['"][A-Za-z0-9_\-!@#$%^&*]{12,}['"]/i,
+    cwe: 'CWE-798',
+    owasp: 'A07:2021',
+    remediation: 'Replace literal credentials with environment variable lookups or a secret vault.',
+  },
+];

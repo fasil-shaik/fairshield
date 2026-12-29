@@ -1,0 +1,11 @@
+node_modules/
+dist/
+coverage/
+.fairshield/
+*.sarif
+fairshield*-report.html
+fairshield-report*.html
+fairshield.config.json
+.env
+.env.*
+*.log
