@@ -1,0 +1,49 @@
+name: 'FairShield Security Scan'
+description: 'Run FairShield tech-agnostic security scanner and emit SARIF 2.1.0 + HTML reports.'
+inputs:
+  path:
+    description: 'Directory to scan'
+    required: false
+    default: '.'
+  sarif-output:
+    description: 'Path for SARIF 2.1.0 output'
+    required: false
+    default: 'fairshield.sarif'
+  html-output:
+    description: 'Path for HTML report output'
+    required: false
+    default: 'fairshield-report.html'
+  osv:
+    description: 'Enable live OSV dependency advisory lookups (true/false)'
+    required: false
+    default: 'false'
+  adapters:
+    description: 'Comma-separated external adapters (semgrep,trivy,gitleaks)'
+    required: false
+    default: ''
+
+runs:
+  using: 'composite'
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '24'
+    - shell: bash
+      run: |
+        npm --prefix "${{ github.action_path }}" ci --ignore-scripts
+        npm --prefix "${{ github.action_path }}" run build
+        ARGS=("${{ inputs.path }}" --format sarif --output "${{ inputs.sarif-output }}")
+        if [ "${{ inputs.osv }}" = "true" ]; then
+          ARGS+=(--osv)
+        fi
+        if [ -n "${{ inputs.adapters }}" ]; then
+          ARGS+=(--adapters "${{ inputs.adapters }}")
+        fi
+        set +e
+        node "${{ github.action_path }}/dist/cli/index.js" scan "${ARGS[@]}"
+        SCAN_EXIT=$?
+        set -e
+        if [ -f "${{ inputs.sarif-output }}" ]; then
+          node "${{ github.action_path }}/dist/cli/index.js" report --input "${{ inputs.sarif-output }}" --format html --output "${{ inputs.html-output }}"
+        fi
+        exit $SCAN_EXIT

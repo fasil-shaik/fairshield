@@ -1,6 +1,9 @@
+import { existsSync, readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import type { FairShieldConfig } from '../core/types.js';
+import type { AuditEvent, FairShieldConfig } from '../core/types.js';
+import { verifyAuditLog } from './audit-log.js';
 import { authenticateBearerToken } from './auth.js';
+import { renderDashboardHtml } from './dashboard.js';
 import { FairShieldGuard } from './guard.js';
 
 function readJsonBody(req: IncomingMessage, maxBytes = 1_048_576): Promise<Record<string, unknown>> {
@@ -50,10 +53,28 @@ export async function startGatewayServer(config: FairShieldConfig): Promise<Star
       return;
     }
 
+    if (req.method === 'GET' && req.url === '/dashboard') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(renderDashboardHtml());
+      return;
+    }
+
     const agent = authenticateBearerToken(req.headers['authorization'], config.gateway.agents);
     if (!agent) {
       guard.recordAuthFailure(req.url ?? '/');
       sendJson(res, 401, { error: 'Unauthorized: valid Bearer token required' });
+      return;
+    }
+
+    if (req.method === 'GET' && req.url === '/api/audit') {
+      const logPath = config.gateway.auditLogPath;
+      const entries: AuditEvent[] = existsSync(logPath)
+        ? readFileSync(logPath, 'utf8')
+            .split(/\r?\n/)
+            .filter((l) => l.trim().length > 0)
+            .map((l) => JSON.parse(l) as AuditEvent)
+        : [];
+      sendJson(res, 200, { verification: verifyAuditLog(logPath), entries });
       return;
     }
 

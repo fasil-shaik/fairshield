@@ -1,6 +1,8 @@
 export * from './core/types.js';
 export * from './core/config.js';
 export * from './scanner/index.js';
+export * from './scanner/adapters.js';
+export * from './scanner/osv.js';
 export * from './reporters/index.js';
 export * from './gateway/auth.js';
 export * from './gateway/detectors.js';
@@ -8,3 +10,5 @@ export * from './gateway/rate-limiter.js';
 export * from './gateway/audit-log.js';
 export * from './gateway/guard.js';
 export * from './gateway/server.js';
+export * from './gateway/mcp-stdio.js';
+export * from './gateway/dashboard.js';

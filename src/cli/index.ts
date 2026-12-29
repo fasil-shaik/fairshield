@@ -6,10 +6,13 @@ import { CONFIG_FILENAME, createDefaultConfig, loadConfig } from '../core/config
 import type { ScanResult, Severity } from '../core/types.js';
 import { verifyAuditLog } from '../gateway/audit-log.js';
 import { FairShieldGuard } from '../gateway/guard.js';
+import { startMcpStdioWrapper } from '../gateway/mcp-stdio.js';
 import { startGatewayServer } from '../gateway/server.js';
 import { formatReport, type ReportFormat } from '../reporters/index.js';
 import { parseSarifToScanResult } from '../reporters/sarif.js';
+import { runExternalAdapters, type ExternalAdapterName } from '../scanner/adapters.js';
 import { scanPath } from '../scanner/index.js';
+import { queryOsvDependencies } from '../scanner/osv.js';
 
 export interface CliIo {
   log: (msg: string) => void;
@@ -69,8 +72,42 @@ export async function runCli(
     const targetDir = rest[0] && !rest[0].startsWith('--') ? rest[0] : '.';
     const format = (getFlag(rest, '--format') ?? 'console') as ReportFormat;
     const outputFile = getFlag(rest, '--output');
+    const adaptersFlag = getFlag(rest, '--adapters');
+    const useOsv = rest.includes('--osv');
     const config = loadConfig(targetDir);
-    const result = await scanPath(targetDir, { config });
+    const baseResult = await scanPath(targetDir, { config });
+    const extraFindings = [...baseResult.findings];
+
+    if (adaptersFlag) {
+      const names = adaptersFlag
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s): s is ExternalAdapterName => s === 'semgrep' || s === 'trivy' || s === 'gitleaks');
+      const ext = await runExternalAdapters(targetDir, names);
+      for (const w of ext.warnings) io.err(w);
+      extraFindings.push(...ext.findings);
+    }
+
+    if (useOsv) {
+      const osvFindings = await queryOsvDependencies(targetDir);
+      extraFindings.push(...osvFindings);
+    }
+
+    const counts = { ...baseResult.summary.countsBySeverity };
+    if (extraFindings.length !== baseResult.findings.length) {
+      counts.critical = 0;
+      counts.high = 0;
+      counts.medium = 0;
+      counts.low = 0;
+      counts.info = 0;
+      for (const f of extraFindings) counts[f.severity]++;
+    }
+
+    const result: ScanResult = {
+      ...baseResult,
+      findings: extraFindings,
+      summary: { ...baseResult.summary, countsBySeverity: counts },
+    };
     const formatted = formatReport(result, format);
 
     if (outputFile) {
@@ -143,6 +180,21 @@ export async function runCli(
     return 0;
   }
 
+  if (cmd === 'mcp-stdio') {
+    const dir = getFlag(rest, '--dir') ?? '.';
+    const agentId = getFlag(rest, '--agent') ?? 'mcp-stdio-agent';
+    const sepIdx = rest.indexOf('--');
+    const cmdArgs = sepIdx >= 0 ? rest.slice(sepIdx + 1) : [];
+    if (cmdArgs.length === 0) {
+      io.err('Usage: fairshield mcp-stdio [--dir .] [--agent id] -- <command> [args...]');
+      return 1;
+    }
+    const config = loadConfig(dir);
+    const guard = new FairShieldGuard(config);
+    startMcpStdioWrapper(guard, agentId, cmdArgs[0]!, cmdArgs.slice(1));
+    return 0;
+  }
+
   io.err(`Unknown command: ${cmd}`);
   return 1;
 }
@@ -151,7 +203,7 @@ const isMain = process.argv[1] && import.meta.url === pathToFileURL(resolve(proc
 if (isMain) {
   runCli(process.argv.slice(2))
     .then((code) => {
-      if (process.argv[2] !== 'guard') process.exit(code);
+      if (process.argv[2] !== 'guard' && process.argv[2] !== 'mcp-stdio') process.exit(code);
     })
     .catch((err) => {
       console.error(err);

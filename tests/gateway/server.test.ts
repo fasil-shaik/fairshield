@@ -108,4 +108,22 @@ describe('gateway/server', () => {
     expect(text).toContain('[REDACTED_SECRET]');
     expect(text).not.toContain('IOSFODNN7EXAMPLE');
   });
+
+  it('serves interactive dashboard HTML and authenticated /api/audit data', async () => {
+    const dash = await fetch(`${gwUrl}/dashboard`);
+    expect(dash.status).toBe(200);
+    const html = await dash.text();
+    expect(html).toContain('FairShield Gateway Dashboard');
+
+    const unauthAudit = await fetch(`${gwUrl}/api/audit`);
+    expect(unauthAudit.status).toBe(401);
+
+    const authAudit = await fetch(`${gwUrl}/api/audit`, {
+      headers: { Authorization: 'Bearer tok-123' },
+    });
+    expect(authAudit.status).toBe(200);
+    const data = (await authAudit.json()) as { verification: { valid: boolean }; entries: unknown[] };
+    expect(data.verification.valid).toBe(true);
+    expect(data.entries.length).toBeGreaterThanOrEqual(1);
+  });
 });
