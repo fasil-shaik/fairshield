@@ -51,12 +51,25 @@ export interface RateLimitPolicy {
   readonly maxBudgetPerWindow?: number;
 }
 
+export type AgentRole = 'admin' | 'agent';
+
 export interface AgentPolicy {
   readonly agentId: string;
   readonly tokenHashSha256: string;
+  /**
+   * `admin` may read the whole audit log and open the dashboard; `agent`
+   * (the default) may only read its own audit entries.
+   */
+  readonly role?: AgentRole;
   readonly allowedTools?: readonly string[];
   readonly deniedTools?: readonly string[];
   readonly rateLimit?: RateLimitPolicy;
+}
+
+export interface SemanticCheckConfig {
+  /** Endpoint that receives {agentId, tool, args} and answers {block, reason?}. */
+  readonly url: string;
+  readonly timeoutMs: number;
 }
 
 export interface UpstreamMcpServer {
@@ -85,6 +98,16 @@ export interface FairShieldConfig {
     readonly agents: readonly AgentPolicy[];
     readonly upstreams: Readonly<Record<string, UpstreamMcpServer>>;
     readonly auditLogPath: string;
+    /** Per-upstream tool pinning: upstreamKey -> toolName -> sha256 of the tool definition. */
+    readonly mcpToolPins: Readonly<Record<string, Readonly<Record<string, string>>>>;
+    /** Optional out-of-process semantic check; off unless configured. */
+    readonly semanticCheck?: SemanticCheckConfig;
+    /** Timeout for one upstream MCP HTTP call. */
+    readonly upstreamTimeoutMs: number;
+    /** Hard cap on bytes read from an upstream MCP response. */
+    readonly maxUpstreamResponseBytes: number;
+    /** Hard cap on one JSON-RPC line on the MCP stdio proxy. */
+    readonly maxMcpLineBytes: number;
   };
 }
 
@@ -111,6 +134,8 @@ export interface GuardVerdict {
 }
 
 export interface AuditEvent {
+  /** Random id for this log file, written into every entry and the head anchor. */
+  readonly logId: string;
   readonly seq: number;
   readonly timestamp: string;
   readonly agentId: string;

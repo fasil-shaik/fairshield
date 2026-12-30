@@ -4,13 +4,38 @@ import type { FairShieldConfig } from './types.js';
 
 export const CONFIG_FILENAME = 'fairshield.config.json';
 
+/**
+ * Patterns that are always ignored, on top of whatever the user configures.
+ * A user pattern starting with `!` removes a default (for example `!tests`).
+ */
+export const DEFAULT_IGNORE_PATTERNS: readonly string[] = [
+  '.git',
+  '.hg',
+  '.svn',
+  'node_modules',
+  'dist',
+  'build',
+  'coverage',
+  '.next',
+  '.nuxt',
+  '.cache',
+  'vendor',
+  'tests',
+  'test',
+  '__tests__',
+  'fixtures',
+  'testdata',
+  '*.min.js',
+  '*.min.css',
+];
+
 export function createDefaultConfig(rootDir = '.'): FairShieldConfig {
   return {
     version: 1,
     scanner: {
       enabledPacks: ['secrets', 'code-injection', 'infra-manifests', 'ai-mcp'],
       maxFileSizeBytes: 1_048_576, // 1 MiB
-      ignorePatterns: ['.git', 'node_modules', 'dist', 'build', 'coverage', '.next'],
+      ignorePatterns: [...DEFAULT_IGNORE_PATTERNS],
       failOnSeverity: 'high',
     },
     gateway: {
@@ -30,6 +55,10 @@ export function createDefaultConfig(rootDir = '.'): FairShieldConfig {
       agents: [],
       upstreams: {},
       auditLogPath: '.fairshield/audit.jsonl',
+      mcpToolPins: {},
+      upstreamTimeoutMs: 30_000,
+      maxUpstreamResponseBytes: 5_242_880, // 5 MiB
+      maxMcpLineBytes: 1_048_576, // 1 MiB
     },
   };
 }
