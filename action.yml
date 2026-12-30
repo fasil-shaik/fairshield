@@ -1,6 +1,6 @@
 name: 'FairShield Security Scan'
 author: 'Fasil Shaik'
-description: 'Run the FairShield tech-agnostic security scanner, emit SARIF 2.1.0 + HTML reports, and upload the SARIF to GitHub code scanning.'
+description: 'Tech-agnostic security scanner for secrets, injection, IaC, and MCP configs with SARIF 2.1.0 and HTML reporting.'
 branding:
   icon: 'shield'
   color: 'blue'
