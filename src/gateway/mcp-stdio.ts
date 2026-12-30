@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import type { Readable, Writable } from 'node:stream';
 import type { FairShieldGuard } from './guard.js';
+import { detectCrossServerShadowing, type McpToolDefinition } from './mcp-pinning.js';
 
 export interface McpStdioStreams {
   readonly clientIn: Readable;
@@ -182,6 +183,21 @@ export function attachMcpStdioProxy(
       }
 
       if (rpc['result'] !== undefined) {
+        const tools = (rpc['result'] as { tools?: unknown } | null)?.tools;
+        if (Array.isArray(tools)) {
+          const shadow = detectCrossServerShadowing([{ server: agentId, tools: tools as McpToolDefinition[] }]);
+          if (!shadow.valid) {
+            writeLine(streams.clientOut, {
+              jsonrpc: '2.0',
+              id: rpc['id'] ?? null,
+              error: {
+                code: -32003,
+                message: 'FairShield blocked tools/list due to shadowing directive',
+              },
+            });
+            return;
+          }
+        }
         const check = guard.evaluateResponse({
           agentId,
           tool: 'mcp_stdio_response',

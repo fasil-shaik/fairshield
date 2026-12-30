@@ -8,6 +8,7 @@ export interface SbomComponent {
   readonly version: string;
   readonly purl: string;
   readonly scope: 'required' | 'optional';
+  readonly sourceFile?: string;
   readonly licenses?: readonly { readonly license: { readonly id: string } }[];
 }
 
@@ -65,6 +66,7 @@ export function generateCycloneDxSbom(targetDir: string): CycloneDxSbom {
           version,
           purl: `pkg:npm/${name.replace(/^@/, '%40')}@${version}`,
           scope: meta.dev ? 'optional' : 'required',
+          sourceFile: 'package-lock.json',
           ...(meta.license ? { licenses: [{ license: { id: meta.license } }] } : {}),
         });
       }
@@ -88,6 +90,7 @@ export function generateCycloneDxSbom(targetDir: string): CycloneDxSbom {
               version,
               purl: `pkg:npm/${name.replace(/^@/, '%40')}@${version}`,
               scope: 'required',
+              sourceFile: 'pnpm-lock.yaml',
             });
           }
         }
@@ -118,6 +121,7 @@ export function generateCycloneDxSbom(targetDir: string): CycloneDxSbom {
               version,
               purl: `pkg:npm/${currName.replace(/^@/, '%40')}@${version}`,
               scope: 'required',
+              sourceFile: 'yarn.lock',
             });
           }
           currName = '';
@@ -156,13 +160,15 @@ export function generateCycloneDxSbom(targetDir: string): CycloneDxSbom {
     }
   }
 
-  // Python requirements.txt
+  // Python requirements.txt (handles extras [std], PEP 508 markers ; ..., skips -e/-r/-- flags)
   const reqPath = join(targetDir, 'requirements.txt');
   if (existsSync(reqPath)) {
     try {
       for (const rawLine of readFileSync(reqPath, 'utf8').split(/\r?\n/)) {
-        const line = rawLine.split('#')[0]?.trim() ?? '';
-        const m = /^([A-Za-z0-9_.-]+)(?:\s*(?:==|>=|~=)\s*([0-9][A-Za-z0-9_.-]*))?$/.exec(line);
+        const noComment = rawLine.split('#')[0]?.trim() ?? '';
+        const noMarker = noComment.split(';')[0]?.trim() ?? '';
+        if (!noMarker || noMarker.startsWith('-')) continue;
+        const m = /^([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?(?:\s*(?:==|>=|~=)\s*([0-9][A-Za-z0-9_.-]*))?$/.exec(noMarker);
         if (m) {
           const name = m[1];
           const version = m[2] ?? '0.0.0';
@@ -174,6 +180,7 @@ export function generateCycloneDxSbom(targetDir: string): CycloneDxSbom {
               version,
               purl: m[2] ? `pkg:pypi/${name.toLowerCase()}@${version}` : `pkg:pypi/${name.toLowerCase()}`,
               scope: 'required',
+              sourceFile: 'requirements.txt',
             });
           }
         }
@@ -229,19 +236,14 @@ export function scanLicenses(targetDir: string): Finding[] {
   const sbom = generateCycloneDxSbom(targetDir);
   const findings: Finding[] = [];
 
+  let missingCount = 0;
+  let missingFile = 'package-lock.json';
   for (const comp of sbom.components) {
     const lic = comp.licenses?.[0]?.license.id;
+    const srcFile = comp.sourceFile ?? 'package-lock.json';
     if (!lic) {
-      findings.push({
-        ruleId: 'FS-LIC-003',
-        pack: 'infra-manifests',
-        severity: 'info',
-        title: `Missing SPDX license for ${comp.name}`,
-        message: `Dependency ${comp.name}@${comp.version} has no declared license in lockfile.`,
-        file: 'package-lock.json',
-        line: 1,
-        remediation: 'Verify license terms for this dependency.',
-      });
+      missingCount++;
+      missingFile = srcFile;
     } else if (RESTRICTED_LICENSES.test(lic)) {
       const isLgpl = /\bLGPL\b/i.test(lic) && !/\b(?:A?GPL)\b/i.test(lic.replace(/\bLGPL[^\s]*/gi, ''));
       findings.push({
@@ -250,7 +252,7 @@ export function scanLicenses(targetDir: string): Finding[] {
         severity: isLgpl ? 'low' : 'medium',
         title: `Restricted copyleft license (${lic}) in ${comp.name}`,
         message: `Dependency ${comp.name}@${comp.version} uses ${lic}, which may impose copyleft obligations.`,
-        file: 'package-lock.json',
+        file: srcFile,
         line: 1,
         cwe: 'CWE-1104',
         remediation: 'Review license compatibility with legal/compliance or replace with a permissive dependency (MIT/Apache-2.0).',
@@ -262,11 +264,24 @@ export function scanLicenses(targetDir: string): Finding[] {
         severity: 'low',
         title: `Custom license reference (${lic}) in ${comp.name}`,
         message: `Dependency ${comp.name}@${comp.version} uses a non-standard license reference.`,
-        file: 'package-lock.json',
+        file: srcFile,
         line: 1,
         remediation: 'Inspect the referenced LICENSE file manually.',
       });
     }
+  }
+
+  if (missingCount > 0) {
+    findings.push({
+      ruleId: 'FS-LIC-003',
+      pack: 'infra-manifests',
+      severity: 'info',
+      title: `${missingCount} dependencies lack a declared SPDX license`,
+      message: `${missingCount} SBOM component(s) in ${missingFile} do not declare a license field.`,
+      file: missingFile,
+      line: 1,
+      remediation: 'Verify license terms for dependencies missing SPDX metadata.',
+    });
   }
 
   const pkgPath = join(targetDir, 'package.json');

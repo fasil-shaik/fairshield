@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { CONFIG_FILENAME, createDefaultConfig, loadConfig } from '../core/config.js';
@@ -161,27 +162,39 @@ export async function runCli(
     const baselineFile = getFlag(rest, '--baseline');
     const updateBaselineFile = getFlag(rest, '--update-baseline');
     const config = loadConfig(targetDir);
-    const baseResult = await scanPath(targetDir, { config });
-    let extraFindings = [...baseResult.findings];
-
+    let baseResult: ScanResult;
     if (useStaged) {
+      const stagedDir = mkdtempSync(join(tmpdir(), 'fairshield-staged-'));
       try {
         const stagedOut = execFileSync(
           'git',
           ['diff', '--cached', '--name-only', '--diff-filter=ACMR'],
           { cwd: resolve(targetDir), encoding: 'utf8' },
         );
-        const stagedSet = new Set(
-          stagedOut
-            .split(/\r?\n/)
-            .map((s) => s.trim().replace(/\\/g, '/'))
-            .filter(Boolean),
-        );
-        extraFindings = extraFindings.filter((f) => stagedSet.has(f.file.replace(/\\/g, '/')));
+        const stagedFiles = stagedOut
+          .split(/\r?\n/)
+          .map((s) => s.trim().replace(/\\/g, '/'))
+          .filter(Boolean);
+        for (const rel of stagedFiles) {
+          const buf = execFileSync('git', ['show', `:${rel}`], {
+            cwd: resolve(targetDir),
+            maxBuffer: 20 * 1024 * 1024,
+          });
+          const dest = join(stagedDir, rel);
+          mkdirSync(dirname(dest), { recursive: true });
+          writeFileSync(dest, buf);
+        }
+        baseResult = await scanPath(stagedDir, { config });
+        baseResult = { ...baseResult, rootDir: resolve(targetDir) };
       } catch {
-        // Not a git repo or no staged files
+        baseResult = await scanPath(targetDir, { config });
+      } finally {
+        rmSync(stagedDir, { recursive: true, force: true });
       }
+    } else {
+      baseResult = await scanPath(targetDir, { config });
     }
+    let extraFindings = [...baseResult.findings];
 
     if (adaptersFlag) {
       const names = adaptersFlag

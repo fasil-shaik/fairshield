@@ -529,40 +529,54 @@ export function detectPromptInjectionInPayload(payload: unknown): { sanitized: u
   return { sanitized, hit };
 }
 
+function isValidImageDataUri(s: string): boolean {
+  const m = /^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$/i.exec(s.trim());
+  if (!m) return false;
+  const fmt = m[1]!.toLowerCase();
+  const b64 = m[2]!.replace(/\s+/g, '');
+  let head: Buffer;
+  try {
+    head = Buffer.from(b64.slice(0, 32), 'base64');
+  } catch {
+    return false;
+  }
+  if (fmt === 'png') return head.length >= 4 && head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47;
+  if (fmt === 'jpeg' || fmt === 'jpg') return head.length >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff;
+  if (fmt === 'gif') return head.length >= 4 && head.subarray(0, 4).toString('ascii') === 'GIF8';
+  if (fmt === 'webp') {
+    return head.length >= 12 && head.subarray(0, 4).toString('ascii') === 'RIFF' && head.subarray(8, 12).toString('ascii') === 'WEBP';
+  }
+  return false;
+}
+
 /**
  * Detects potential data exfiltration: large encoded blobs (including split across multiple args
  * or whitespace-chunked) or sensitive credential markers paired with an outbound URL.
- * Allows legitimate image data URIs / image upload payloads.
+ * Allows verified image data URIs (checked by magic bytes) without any mime-hint bypass.
  */
 export function detectDataExfiltration(args: Record<string, unknown>): string | null {
   const strings = collectStrings(args);
   const hasOutboundUrl = strings.some((s) => /\bhttps?:\/\/[^\s"'`]+/i.test(s));
   if (!hasOutboundUrl) return null;
 
-  const nonImageStrings = strings.filter(
-    (s) => !/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(s.trim()),
-  );
-  const mimeHint = strings.some((s) => /^image\/(?:png|jpeg|jpg|webp|gif)$/i.test(s.trim()));
+  const nonImageStrings = strings.filter((s) => !isValidImageDataUri(s));
 
   for (const s of nonImageStrings) {
     if (/(?:\/etc\/shadow|~\/\.ssh\/id_rsa|BEGIN (?:RSA|OPENSSH|EC|PGP) PRIVATE KEY)/i.test(s)) {
       return 'Potential data exfiltration blocked: sensitive credential reference sent with outbound URL';
     }
     const compact = s.replace(/\s+/g, '');
-    if (!mimeHint && (/^[A-Za-z0-9+/]{256,}={0,2}$/.test(compact) || /[A-Za-z0-9+/]{512,}={0,2}/.test(compact) || /\b[0-9a-f]{256,}\b/i.test(compact))) {
+    if (/^[A-Za-z0-9+/]{256,}={0,2}$/.test(compact) || /[A-Za-z0-9+/]{512,}={0,2}/.test(compact) || /\b[0-9a-f]{256,}\b/i.test(compact)) {
       return 'Potential data exfiltration blocked: large encoded payload sent with outbound URL';
     }
   }
 
-  // Also check aggregated non-URL strings in case a payload is split across multiple fields
-  if (!mimeHint) {
-    const joined = nonImageStrings
-      .filter((s) => !/^https?:\/\//i.test(s.trim()))
-      .map((s) => s.replace(/\s+/g, ''))
-      .join('');
-    if (/^[A-Za-z0-9+/]{256,}={0,2}$/.test(joined)) {
-      return 'Potential data exfiltration blocked: split encoded payload sent with outbound URL';
-    }
+  const joined = nonImageStrings
+    .filter((s) => !/^https?:\/\//i.test(s.trim()))
+    .map((s) => s.replace(/\s+/g, ''))
+    .join('');
+  if (/^[A-Za-z0-9+/]{256,}={0,2}$/.test(joined)) {
+    return 'Potential data exfiltration blocked: split encoded payload sent with outbound URL';
   }
 
   return null;

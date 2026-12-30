@@ -48,14 +48,33 @@ describe('scanner/phase3 (SBOM, licenses, IaC, git history)', () => {
   it('detects Terraform IaC misconfigurations (0.0.0.0/0, public S3, unencrypted storage)', async () => {
     writeFileSync(
       join(dir, 'main.tf'),
-      'resource "aws_security_group" "sg" {\n  ingress {\n    cidr_blocks = [\n      "0.0.0.0/0"\n    ]\n    ipv6_cidr_blocks = [\n      "::/0"\n    ]\n  }\n  egress {\n    cidr_blocks = ["0.0.0.0/0"]\n  }\n}\n' +
-        'resource "aws_s3_bucket" "pub" { acl = "public-read" }\n' +
-        'resource "aws_ebs_volume" "raw" { encrypted = false }\n',
+      [
+        '# ingress { cidr_blocks = ["0.0.0.0/0"] }',
+        'resource "aws_security_group" "sg" {',
+        '  ingress {',
+        '    cidr_blocks = [',
+        '      "0.0.0.0/0"',
+        '    ]',
+        '    ipv6_cidr_blocks = [',
+        '      "::/0"',
+        '    ]',
+        '  }',
+        '  egress {',
+        '    cidr_blocks = ["0.0.0.0/0"]',
+        '  }',
+        '}',
+        'resource "aws_security_group_rule" "standalone" {',
+        '  type = "ingress"',
+        '  cidr_blocks = ["0.0.0.0/0"]',
+        '}',
+        'resource "aws_s3_bucket" "pub" { acl = "public-read" }',
+        'resource "aws_ebs_volume" "raw" { encrypted = false }',
+      ].join('\n'),
     );
 
     const res = await scanPath(dir);
     const ids = res.findings.map((f) => f.ruleId);
-    expect(ids.filter((id) => id === 'FS-IAC-001')).toHaveLength(1); // ingress only, not egress
+    expect(ids.filter((id) => id === 'FS-IAC-001')).toHaveLength(2); // inline ingress + standalone ingress, not comment or egress
     expect(ids).toContain('FS-IAC-002');
     expect(ids).toContain('FS-IAC-003');
     expect(ids).toContain('FS-IAC-004');

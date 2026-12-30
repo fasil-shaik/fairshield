@@ -229,6 +229,9 @@ export class FairShieldGuard {
         for (const [k, v] of this.pendingApprovals.entries()) {
           if (v.expiresAtMs <= now) this.pendingApprovals.delete(k);
         }
+        for (const [k, v] of this.approvedIds.entries()) {
+          if (v.expiresAtMs <= now) this.approvedIds.delete(k);
+        }
         while (this.pendingApprovals.size >= 1000) {
           const oldest = this.pendingApprovals.keys().next().value;
           if (!oldest) break;

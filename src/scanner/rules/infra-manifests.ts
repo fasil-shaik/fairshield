@@ -130,24 +130,26 @@ export function scanPackageJson(file: WalkedFile): Finding[] {
 }
 
 /**
- * Scans Terraform (.tf) files for multiline open ingress blocks (0.0.0.0/0 or ::/0),
- * ignoring legitimate egress blocks.
+ * Scans Terraform (.tf) files for multiline open ingress blocks and standalone ingress rules
+ * (0.0.0.0/0 or ::/0), stripping comments and ignoring egress blocks and variable defaults.
  */
 export function scanTerraformFile(file: WalkedFile): Finding[] {
   if (!/\.tf$/i.test(file.relativePath)) return [];
   const findings: Finding[] = [];
-  const ingressRx = /\bingress\s*\{[\s\S]*?\}/g;
-  let match: RegExpExecArray | null;
-  while ((match = ingressRx.exec(file.content)) !== null) {
-    const block = match[0];
-    const startLine = file.content.slice(0, match.index).split(/\r?\n/).length;
+
+  // Strip /* ... */ and # / // comments while preserving line numbers
+  const stripped = file.content
+    .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\r\n]/g, ' '))
+    .replace(/(^|\s)(?:#|\/\/).*$/gm, '$1');
+
+  const checkBlock = (block: string, startLine: number) => {
     if (/cidr_blocks\s*=\s*\[[\s\S]*?["']0\.0\.0\.0\/0["']/i.test(block)) {
       findings.push({
         ruleId: 'FS-IAC-001',
         pack: 'infra-manifests',
         severity: 'high',
         title: 'Terraform open CIDR ingress (0.0.0.0/0)',
-        message: 'Ingress block allows unrestricted 0.0.0.0/0 access.',
+        message: 'Ingress rule allows unrestricted 0.0.0.0/0 access.',
         file: file.relativePath,
         line: startLine,
         cwe: 'CWE-284',
@@ -161,7 +163,7 @@ export function scanTerraformFile(file: WalkedFile): Finding[] {
         pack: 'infra-manifests',
         severity: 'high',
         title: 'Terraform open IPv6 CIDR ingress (::/0)',
-        message: 'Ingress block allows unrestricted IPv6 ::/0 access.',
+        message: 'Ingress rule allows unrestricted IPv6 ::/0 access.',
         file: file.relativePath,
         line: startLine,
         cwe: 'CWE-284',
@@ -169,6 +171,27 @@ export function scanTerraformFile(file: WalkedFile): Finding[] {
         remediation: 'Restrict ipv6_cidr_blocks to specific trusted IPv6 ranges.',
       });
     }
+  };
+
+  // 1. Inline ingress { ... } blocks
+  const ingressRx = /\bingress\s*\{[\s\S]*?\}/g;
+  let match: RegExpExecArray | null;
+  while ((match = ingressRx.exec(stripped)) !== null) {
+    const startLine = stripped.slice(0, match.index).split(/\r?\n/).length;
+    checkBlock(match[0], startLine);
   }
+
+  // 2. Standalone resource "aws_security_group_rule" / "aws_vpc_security_group_ingress_rule"
+  const standaloneRx = /\bresource\s+"(aws_security_group_rule|aws_vpc_security_group_ingress_rule)"\s+"[^"]+"\s*\{[\s\S]*?\n\}/g;
+  while ((match = standaloneRx.exec(stripped)) !== null) {
+    const block = match[0];
+    const kind = match[1];
+    if (kind === 'aws_security_group_rule' && !/\btype\s*=\s*["']ingress["']/i.test(block)) {
+      continue;
+    }
+    const startLine = stripped.slice(0, match.index).split(/\r?\n/).length;
+    checkBlock(block, startLine);
+  }
+
   return findings;
 }
