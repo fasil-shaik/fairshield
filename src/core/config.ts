@@ -18,7 +18,6 @@ export const DEFAULT_IGNORE_PATTERNS: readonly string[] = [
   'build',
   'coverage',
   '.next',
-  'examples/vulnerable-app',
   '.nuxt',
   '.cache',
   'vendor',

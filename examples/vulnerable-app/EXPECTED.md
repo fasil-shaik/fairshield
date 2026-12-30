@@ -5,10 +5,10 @@
 ## Scan Summary (Observed)
 
 - **Command:** `node dist/cli/index.js scan examples/vulnerable-app --format console`
-- **Files Scanned:** `17` (`27ms`, `0` skipped)
+- **Files Scanned:** `18` (`0` skipped)
 - **Caught:** **53 / 53** (`10` critical, `29` high, `11` medium, `3` low)
 - **Missed:** **0**
-- **False Positives on `safe/` fixtures (`clean.php`, `Clean.java`, `clean.sh`, `clean.js`):** **0**
+- **False Positives on `safe/` fixtures (`clean.php`, `commented.php`, `Clean.java`, `clean.sh`, `clean.js`):** **0**
 
 ---
 
@@ -71,6 +71,7 @@
 
 ## Safe Control Files (0 Expected Findings)
 - `safe/clean.php` (`htmlspecialchars`, strict `===`) → **0 findings**
+- `safe/commented.php` (multiline `/* ... */` block comment + `htmlspecialchars`) → **0 findings**
 - `safe/Clean.java` (`disallow-doctype-decl`, fixed `ProcessBuilder("ls", "-la")`) → **0 findings**
 - `safe/clean.sh` (`[[ "$STATUS" == "ok" ]]`, `"${WORK_DIR:?}"`) → **0 findings**
 - `safe/clean.js` (parameterized `$1` query) → **0 findings**

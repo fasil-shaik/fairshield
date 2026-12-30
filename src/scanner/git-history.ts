@@ -58,6 +58,7 @@ export function scanGitHistory(
       content = line.trim();
     } else if (inDiff && line.startsWith('+') && !line.startsWith('+++')) {
       if (isTestPath(currentFile)) continue;
+      if (/^examples\/vulnerable-app\//i.test(currentFile)) continue;
       content = line.slice(1);
     } else {
       continue;

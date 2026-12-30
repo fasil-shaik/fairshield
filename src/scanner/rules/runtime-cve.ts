@@ -105,6 +105,20 @@ export function scanRuntimeCves(file: WalkedFile): Finding[] {
           remediation: 'Upgrade base image to eclipse-temurin:17 or 21.',
         });
       }
+      const pyM = /^\s*FROM\s+(?:[\w./-]+\/)?python:(\d+)\.(\d+)(?:\.\d+)?/i.exec(line);
+      if (pyM?.[1] && pyM[2] && (Number(pyM[1]) < 3 || (Number(pyM[1]) === 3 && Number(pyM[2]) < 9))) {
+        findings.push({
+          ruleId: 'FS-CVE-PY-001',
+          pack: 'infra-manifests',
+          severity: 'medium',
+          title: `End-of-life Python runtime (${pyM[1]}.${pyM[2]}) in Dockerfile`,
+          message: `Python ${pyM[1]}.${pyM[2]} is EOL and no longer receives security patches.`,
+          file: p,
+          line: i + 1,
+          cwe: 'CWE-1104',
+          remediation: 'Upgrade base image to Python 3.11 or 3.12+.',
+        });
+      }
     }
   }
 

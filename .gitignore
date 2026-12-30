@@ -5,7 +5,6 @@ coverage/
 *.sarif
 fairshield*-report.html
 fairshield-report*.html
-fairshield.config.json
 .env
 .env.*
 *.log

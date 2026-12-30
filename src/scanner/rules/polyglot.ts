@@ -387,7 +387,8 @@ export const POLYGLOT_RULES: readonly RegexRuleSpec[] = [
  */
 export function runPolyglotRules(file: WalkedFile): Finding[] {
   const hasDisallowDoctype = file.content.includes('disallow-doctype-decl');
-  const raw = runRegexRules(file, POLYGLOT_RULES);
+  const maskedContent = file.content.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '));
+  const raw = runRegexRules({ ...file, content: maskedContent }, POLYGLOT_RULES);
   const lines = file.content.split(/\r?\n/);
 
   return raw.filter((f) => {

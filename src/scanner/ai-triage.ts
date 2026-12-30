@@ -88,10 +88,14 @@ function parseTriageJson(rawText: string): FindingTriage {
     const confRaw = typeof parsed['confidence'] === 'number' ? parsed['confidence'] : 0.5;
     const confidence = Math.max(0, Math.min(1, confRaw));
     const reason = typeof parsed['reason'] === 'string' ? parsed['reason'].slice(0, 300) : 'No reason provided';
-    const suggestedPatch =
+    const rawPatch =
       typeof parsed['suggestedPatch'] === 'string' && parsed['suggestedPatch'].trim().length > 0
         ? parsed['suggestedPatch'].slice(0, 500)
         : undefined;
+    const suggestedPatch =
+      rawPatch && /(?:\|\s*(?:ba)?sh\b|<script\b|\beval\s*\(|Invoke-Expression)/i.test(rawPatch)
+        ? '[BLOCKED_UNSAFE_PATCH_SUGGESTION]'
+        : rawPatch;
     return { verdict, confidence, reason, ...(suggestedPatch ? { suggestedPatch } : {}) };
   } catch {
     return { verdict: 'needs_review', confidence: 0.5, reason: 'Invalid JSON in AI triage output' };
@@ -141,6 +145,7 @@ async function callAiJson(
       headers,
       body: JSON.stringify(body),
       signal: controller.signal,
+      redirect: 'error',
     });
     if (!res.ok) return null;
     const data = (await res.json()) as Record<string, unknown>;

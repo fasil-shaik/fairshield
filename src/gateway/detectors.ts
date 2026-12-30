@@ -115,7 +115,7 @@ function decodeRepeatedly(val: string): string {
       decoded = next;
     } catch { break; }
   }
-  return decoded;
+  return decoded.normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g, '');
 }
 
 function isInside(root: string, candidate: string): boolean {

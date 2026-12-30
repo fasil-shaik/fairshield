@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "scanner": {
+    "ignorePatterns": [
+      ".git",
+      "node_modules",
+      "dist",
+      "build",
+      "coverage",
+      ".next",
+      "examples/vulnerable-app"
+    ]
+  }
+}
