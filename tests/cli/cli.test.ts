@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { runCli } from '../../src/cli/index.js';
 
 describe('cli', () => {
@@ -91,5 +92,27 @@ describe('cli', () => {
     const html = readFileSync(htmlOut, 'utf8');
     expect(html).toContain('FairShield Security Report');
     expect(html).toContain('FS-INJ-002');
+  });
+
+  it('runs CLI when invoked through a symlink/junction (npx entrypoint regression)', () => {
+    const linkedDist = join(dir, 'linked-dist');
+    symlinkSync(resolve('dist'), linkedDist, 'junction');
+    const cliViaLink = join(linkedDist, 'cli', 'index.js');
+
+    const helpOut = execFileSync(process.execPath, [cliViaLink, '--help'], { encoding: 'utf8' });
+    expect(helpOut).toContain('FairShield - Open-Source Security Scanner');
+
+    writeFileSync(join(dir, 'vuln.js'), 'eval(userInput);\n');
+    let scanExit = 0;
+    let scanOut = '';
+    try {
+      scanOut = execFileSync(process.execPath, [cliViaLink, 'scan', dir], { encoding: 'utf8' });
+    } catch (err) {
+      const e = err as { status?: number; stdout?: string };
+      scanExit = e.status ?? 0;
+      scanOut = String(e.stdout ?? '');
+    }
+    expect(scanExit).toBe(1);
+    expect(scanOut).toContain('FS-INJ-002');
   });
 });
