@@ -73,6 +73,61 @@ export function generateCycloneDxSbom(targetDir: string): CycloneDxSbom {
     }
   }
 
+  if (components.length === 0 && existsSync(join(targetDir, 'pnpm-lock.yaml'))) {
+    try {
+      const pnpm = readFileSync(join(targetDir, 'pnpm-lock.yaml'), 'utf8');
+      for (const line of pnpm.split(/\r?\n/)) {
+        const m = /^\s+['"]?\/?(@?[^@\s:'"]+)@(\d+\.\d+\.\d+[^'":\s]*)/.exec(line);
+        if (m) {
+          const [, name, version] = m;
+          if (name && version && !seen.has(`npm:${name}@${version}`)) {
+            seen.add(`npm:${name}@${version}`);
+            components.push({
+              type: 'library',
+              name,
+              version,
+              purl: `pkg:npm/${name.replace(/^@/, '%40')}@${version}`,
+              scope: 'required',
+            });
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  if (components.length === 0 && existsSync(join(targetDir, 'yarn.lock'))) {
+    try {
+      const yarn = readFileSync(join(targetDir, 'yarn.lock'), 'utf8');
+      let currName = '';
+      for (const line of yarn.split(/\r?\n/)) {
+        const header = /^"?(@?[^@\s",]+)@[^":]+/.exec(line);
+        if (header && !line.startsWith(' ')) {
+          currName = header[1] ?? '';
+          continue;
+        }
+        const verMatch = /^\s+version\s+"([^"]+)"/.exec(line);
+        if (verMatch && currName) {
+          const version = verMatch[1] ?? '';
+          if (version && !seen.has(`npm:${currName}@${version}`)) {
+            seen.add(`npm:${currName}@${version}`);
+            components.push({
+              type: 'library',
+              name: currName,
+              version,
+              purl: `pkg:npm/${currName.replace(/^@/, '%40')}@${version}`,
+              scope: 'required',
+            });
+          }
+          currName = '';
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
   if (components.length === 0 && existsSync(pkgPath)) {
     try {
       const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as {
@@ -94,6 +149,57 @@ export function generateCycloneDxSbom(targetDir: string): CycloneDxSbom {
             purl: `pkg:npm/${name.replace(/^@/, '%40')}@${version}`,
             scope,
           });
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  // Python requirements.txt
+  const reqPath = join(targetDir, 'requirements.txt');
+  if (existsSync(reqPath)) {
+    try {
+      for (const rawLine of readFileSync(reqPath, 'utf8').split(/\r?\n/)) {
+        const line = rawLine.split('#')[0]?.trim() ?? '';
+        const m = /^([A-Za-z0-9_.-]+)\s*(?:==|>=|~=)\s*([0-9][A-Za-z0-9_.-]*)/.exec(line);
+        if (m) {
+          const [, name, version] = m;
+          if (name && version && !seen.has(`pypi:${name}@${version}`)) {
+            seen.add(`pypi:${name}@${version}`);
+            components.push({
+              type: 'library',
+              name,
+              version,
+              purl: `pkg:pypi/${name.toLowerCase()}@${version}`,
+              scope: 'required',
+            });
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  // Go go.mod
+  const goModPath = join(targetDir, 'go.mod');
+  if (existsSync(goModPath)) {
+    try {
+      for (const rawLine of readFileSync(goModPath, 'utf8').split(/\r?\n/)) {
+        const m = /^\s*(?:require\s+)?([a-zA-Z0-9.-]+\/[^\s]+)\s+(v\d+\.\d+\.\d+[^\s]*)/.exec(rawLine);
+        if (m) {
+          const [, name, version] = m;
+          if (name && version && !seen.has(`golang:${name}@${version}`)) {
+            seen.add(`golang:${name}@${version}`);
+            components.push({
+              type: 'library',
+              name,
+              version,
+              purl: `pkg:golang/${name}@${version}`,
+              scope: 'required',
+            });
+          }
         }
       }
     } catch {

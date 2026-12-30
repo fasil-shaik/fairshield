@@ -6,7 +6,9 @@ import { pathToFileURL } from 'node:url';
 import { CONFIG_FILENAME, createDefaultConfig, loadConfig } from '../core/config.js';
 import type { ScanResult, Severity } from '../core/types.js';
 import { verifyAuditLog } from '../gateway/audit-log.js';
+import { sendWebhookAlert } from '../gateway/alerts.js';
 import { hashTokenSha256 } from '../gateway/auth.js';
+import { installPreCommitHook, uninstallPreCommitHook } from './hook.js';
 import { FairShieldGuard } from '../gateway/guard.js';
 import { startMcpStdioWrapper } from '../gateway/mcp-stdio.js';
 import { buildMcpToolPins } from '../gateway/mcp-pinning.js';
@@ -77,6 +79,7 @@ const HELP_TEXT = [
   '      --osv                              Also query the OSV advisory database (network)',
   '      --git-history                      Scan git commit diffs for historical secrets',
   '      --licenses                         Flag copyleft/restricted SPDX licenses',
+  '      --webhook <url>                    Post scan summary to a Slack/Discord webhook',
   '      --adapters semgrep,trivy,gitleaks  Run external scanners when installed',
   '      --semgrep-remote-registry          Let Semgrep fetch hosted rules (uploads code)',
   '      --ai [--ai-provider ollama|openai] [--ai-url URL] [--ai-model NAME]',
@@ -94,6 +97,7 @@ const HELP_TEXT = [
   '  fairshield verify-audit [file]         Verify the hash chain and head anchor of an audit log',
   '  fairshield report --input <file>       Re-render a JSON or SARIF report (--format, --output)',
   '  fairshield sbom [dir] [--output file]  Generate a CycloneDX 1.5 JSON SBOM',
+  '  fairshield hook <install|uninstall> [dir]  Manage git pre-commit hook',
   '  fairshield --version                   Print the version',
 ].join('\n');
 
@@ -231,7 +235,35 @@ export async function runCli(
 
     const threshold = SEVERITY_RANK[config.scanner.failOnSeverity];
     const hasFailure = result.findings.some((f) => SEVERITY_RANK[f.severity] >= threshold);
+
+    const webhookUrl = getFlag(rest, '--webhook');
+    if (webhookUrl && result.findings.length > 0) {
+      const c = result.summary.countsBySeverity;
+      await sendWebhookAlert(webhookUrl, {
+        source: 'scanner',
+        title: `${result.findings.length} finding(s) in ${result.rootDir}`,
+        summary: `critical=${c.critical} high=${c.high} medium=${c.medium} low=${c.low}`,
+      });
+    }
+
     return hasFailure ? 1 : 0;
+  }
+
+  if (cmd === 'hook') {
+    const action = rest[0];
+    const targetDir = rest[1] && !rest[1].startsWith('--') ? rest[1] : '.';
+    if (action === 'install') {
+      const res = installPreCommitHook(targetDir);
+      (res.ok ? io.log : io.err)(res.message);
+      return res.ok ? 0 : 1;
+    }
+    if (action === 'uninstall') {
+      const res = uninstallPreCommitHook(targetDir);
+      (res.ok ? io.log : io.err)(res.message);
+      return res.ok ? 0 : 1;
+    }
+    io.err('Usage: fairshield hook <install|uninstall> [dir]');
+    return 1;
   }
 
   if (cmd === 'agent') {

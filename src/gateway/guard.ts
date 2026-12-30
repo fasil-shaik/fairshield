@@ -7,6 +7,7 @@ import type {
 } from '../core/types.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
+import { sendWebhookAlert } from './alerts.js';
 import { HashChainedAuditLog } from './audit-log.js';
 import {
   detectDangerousCommand,
@@ -481,6 +482,14 @@ export class FairShieldGuard {
       decision: verdict.decision,
       reasons: verdict.reasons,
     });
+    const webhookUrl = this.config.gateway.alertWebhookUrl;
+    if (webhookUrl && (verdict.decision === 'deny' || verdict.decision === 'require_approval')) {
+      void sendWebhookAlert(webhookUrl, {
+        source: 'gateway',
+        title: `${verdict.decision.toUpperCase()} — agent "${req.agentId}" tool "${req.tool}"`,
+        summary: verdict.reasons.join('; ') || 'Policy triggered',
+      });
+    }
     return verdict;
   }
 }

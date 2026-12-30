@@ -23,8 +23,11 @@ node dist/cli/index.js agent list
 # Scan any repository (console, json, sarif, html; optional --osv, --git-history, --licenses)
 node dist/cli/index.js scan . --format sarif --output fairshield.sarif
 
-# Generate a CycloneDX 1.5 JSON SBOM
+# Generate a CycloneDX 1.5 JSON SBOM (supports npm, pnpm, yarn, Python, Go)
 node dist/cli/index.js sbom . --output sbom.cdx.json
+
+# Install git pre-commit hook to block secrets/injections before committing
+node dist/cli/index.js hook install .
 
 # Render an HTML report from FairShield JSON or SARIF 2.1.0
 node dist/cli/index.js report --input fairshield.sarif --format html --output fairshield-report.html
@@ -54,12 +57,12 @@ Config is validated strictly: unknown keys, invalid severities, empty `allowedRo
 - **Semantic check:** `gateway.semanticCheck: { url, timeoutMs }` posts each deterministically-allowed call to your endpoint; it can only escalate allow → deny, never override a deterministic deny. A semantic deny writes one audit entry and does not consume quota. If the endpoint cannot answer (including a refused redirect), the call is allowed — treat the endpoint as advisory, not a gate.
 - **Upstream limits:** `gateway.upstreamTimeoutMs` (default 10000), `gateway.maxUpstreamResponseBytes` (default 5 MiB), `gateway.maxMcpLineBytes` (default 1 MiB, stdio).
 - **Fair usage:** Sliding-window per-agent quotas. Denied calls (deterministic or semantic) do not consume quota. State persists in `rate-limit-state.json` beside the audit log, so quotas survive restarts; it is still per-process — two gateway processes do not share a budget.
-- **Scan options:** `--osv` (network), `--git-history` (scans git commit diffs for historical secrets), `--licenses` (flags copyleft/restricted SPDX licenses), `--adapters semgrep,trivy,gitleaks` (Semgrep is offline by default and needs a local rule file; `--semgrep-remote-registry` uploads code to Semgrep), `--ai [--ai-provider ollama|openai]`, `--baseline <file>` / `--update-baseline <file>`. Built-in packs also include Terraform/Helm IaC rules (`FS-IAC-001`–`005`) and cross-server MCP tool shadowing (`FS-MCP-004`).
+- **Scan options:** `--osv` (network), `--git-history` (scans git commit diffs for historical secrets), `--licenses` (flags copyleft/restricted SPDX licenses), `--webhook <url>` (Slack/Discord alert), `--adapters semgrep,trivy,gitleaks` (Semgrep is offline by default and needs a local rule file; `--semgrep-remote-registry` uploads code to Semgrep), `--ai [--ai-provider ollama|openai]`, `--baseline <file>` / `--update-baseline <file>`. Built-in packs also include Terraform/Helm IaC rules (`FS-IAC-001`–`005`) and cross-server MCP tool shadowing (`FS-MCP-004`).
 - **GitHub Action:** `action.yml` runs the scan, emits SARIF + HTML, uploads SARIF to code scanning, and exposes `sarif-file`, `html-file` and `exit-code` outputs.
 
 ## Config reference (`gateway`)
 
-`port`, `host`, `allowedRoots`, `blockPathTraversal`, `blockDangerousCommands`, `blockSSRF`, `redactSecrets`, `promptInjectionAction` (`allow|redact|deny`), `rateLimit { maxRequests, windowMs, maxBudgetPerWindow? }`, `agents [{ agentId, tokenHashSha256, role?, allowedTools?, deniedTools?, requireApprovalTools?, rateLimit? }]`, `allowUnknownAgents`, `upstreams { <name>: { url, headers? } }`, `auditLogPath`, `requireApprovalTools`, `approvalTtlMs`, `mcpToolPins`, `semanticCheck { url, timeoutMs }`, `upstreamTimeoutMs`, `maxUpstreamResponseBytes`, `maxMcpLineBytes`. Unknown keys are rejected.
+`port`, `host`, `allowedRoots`, `blockPathTraversal`, `blockDangerousCommands`, `blockSSRF`, `redactSecrets`, `promptInjectionAction` (`allow|redact|deny`), `rateLimit { maxRequests, windowMs, maxBudgetPerWindow? }`, `agents [{ agentId, tokenHashSha256, role?, allowedTools?, deniedTools?, requireApprovalTools?, rateLimit? }]`, `allowUnknownAgents`, `upstreams { <name>: { url, headers? } }`, `auditLogPath`, `requireApprovalTools`, `approvalTtlMs`, `alertWebhookUrl`, `mcpToolPins`, `semanticCheck { url, timeoutMs }`, `upstreamTimeoutMs`, `maxUpstreamResponseBytes`, `maxMcpLineBytes`. Unknown keys are rejected.
 
 ## Chrome Extension (Manifest V3)
 

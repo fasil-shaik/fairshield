@@ -109,6 +109,9 @@ export interface FairShieldConfig {
     readonly auditLogPath: string;
     /** Tools that pause with `require_approval` until approved by a human/admin. */
     readonly requireApprovalTools?: readonly string[];
+    readonly approvalTtlMs?: number;
+    /** Optional Slack/Discord webhook URL for critical/high gateway alerts. */
+    readonly alertWebhookUrl?: string;
     /** Per-upstream tool pinning: upstreamKey -> toolName -> sha256 of the tool definition. */
     readonly mcpToolPins: Readonly<Record<string, Readonly<Record<string, string>>>>;
     /** Optional out-of-process semantic check; off unless configured. */
