@@ -2,6 +2,14 @@ import type { Finding } from '../../core/types.js';
 import type { WalkedFile } from '../walker.js';
 import type { RegexRuleSpec } from './types.js';
 
+/**
+ * Files where a `curl ... | bash` line is actually executed: shell scripts,
+ * Dockerfiles, CI/IaC manifests and Makefiles. Prose and source code that merely
+ * mention the pattern (docs, tests, this rule file) are not flagged.
+ */
+const isExecutableInfraFile = (p: string): boolean =>
+  /(?:^|\/)(?:Dockerfile(?:\.[^/]+)?|Containerfile|Makefile|(?:[^/]+\.)?ya?ml|.*\.(?:sh|bash|zsh|ksh|ps1|tf|hcl|mk))$/i.test(p);
+
 export const INFRA_REGEX_RULES: readonly RegexRuleSpec[] = [
   {
     ruleId: 'FS-INF-001',
@@ -22,6 +30,7 @@ export const INFRA_REGEX_RULES: readonly RegexRuleSpec[] = [
     title: 'Remote script piped directly into shell',
     message: 'Piping curl/wget output into sh/bash executes unverified remote code.',
     pattern: /\b(?:curl|wget)\b[^|\n]*\|\s*(?:ba)?sh\b/i,
+    fileFilter: isExecutableInfraFile,
     cwe: 'CWE-829',
     owasp: 'A08:2021',
     remediation: 'Download the artifact, verify its SHA-256 checksum/signature, and then execute it.',

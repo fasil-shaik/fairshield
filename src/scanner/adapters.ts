@@ -1,4 +1,6 @@
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { promisify } from 'node:util';
 import type { Finding, Severity } from '../core/types.js';
 
@@ -16,6 +18,20 @@ export interface ExternalAdapterResult {
   readonly findings: Finding[];
   readonly warnings: string[];
 }
+
+export interface AdapterRunOptions {
+  /**
+   * Allow Semgrep to fetch its rule pack from Semgrep's registry (`--config auto`),
+   * which uploads code to Semgrep's servers. Off by default: the adapter is
+   * documented as offline, so it only runs with a local rule file unless the
+   * caller explicitly opts in.
+   */
+  readonly allowRemoteRegistry?: boolean;
+  /** Local Semgrep rule files to try, relative to the scanned directory. */
+  readonly localSemgrepConfigs?: readonly string[];
+}
+
+const DEFAULT_SEMGREP_CONFIGS: readonly string[] = ['fairshield-semgrep.yml', '.fairshield/semgrep.yml'];
 
 const defaultExec: ExecCommandFn = async (cmd, args, cwd) => {
   const { stdout } = await execFileAsync(cmd, [...args], { cwd, maxBuffer: 20 * 1024 * 1024 });
@@ -102,14 +118,26 @@ export async function runExternalAdapters(
   targetDir: string,
   adapters: readonly ExternalAdapterName[],
   execFn: ExecCommandFn = defaultExec,
+  options: AdapterRunOptions = {},
 ): Promise<ExternalAdapterResult> {
   const findings: Finding[] = [];
   const warnings: string[] = [];
+  const localConfigs = options.localSemgrepConfigs ?? DEFAULT_SEMGREP_CONFIGS;
 
   for (const name of adapters) {
     try {
       if (name === 'semgrep') {
-        const { stdout } = await execFn('semgrep', ['--config', 'auto', '--json', '--quiet', '.'], targetDir);
+        const localConfig = localConfigs.find((rel) => existsSync(resolve(targetDir, rel)));
+        if (!localConfig && !options.allowRemoteRegistry) {
+          warnings.push(
+            'External adapter "semgrep" skipped: no local rule file (' +
+              localConfigs.join(' or ') +
+              '). Pass --semgrep-remote-registry to use Semgrep\'s hosted rules, which uploads code to Semgrep.',
+          );
+          continue;
+        }
+        const configArg = localConfig ?? 'auto';
+        const { stdout } = await execFn('semgrep', ['--config', configArg, '--json', '--quiet', '.'], targetDir);
         findings.push(...parseSemgrep(stdout));
       } else if (name === 'trivy') {
         const { stdout } = await execFn('trivy', ['fs', '--format', 'json', '--quiet', '.'], targetDir);

@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import { DEFAULT_IGNORE_PATTERNS } from '../core/config.js';
 
 export interface WalkedFile {
   readonly absolutePath: string;
@@ -25,14 +26,93 @@ function loadGitignorePatterns(rootDir: string): string[] {
   }
 }
 
+const regexCache = new Map<string, RegExp>();
+
+/**
+ * Compiles one ignore pattern into a regex over a root-relative POSIX path.
+ *
+ * Supported: `name` (any depth), `dir/name`, `*`, `**`, `?`, and a trailing `/`
+ * for directories. A pattern with no slash matches at any depth, the way
+ * `.gitignore` does.
+ */
+export function compileIgnoreGlob(pattern: string): RegExp {
+  const cached = regexCache.get(pattern);
+  if (cached) return cached;
+
+  let p = pattern.replace(/\\/g, '/').trim();
+  if (p.startsWith('./')) p = p.slice(2);
+  p = p.replace(/^\/+/, '');
+  const anchored = p.includes('/');
+  p = p.replace(/\/+$/, '');
+
+  let body = '';
+  for (let i = 0; i < p.length; i++) {
+    const ch = p[i]!;
+    if (ch === '*') {
+      if (p[i + 1] === '*') {
+        // `**/` matches zero or more directories; a bare `**` matches anything
+        if (p[i + 2] === '/') {
+          body += '(?:[^/]+/)*';
+          i += 2;
+        } else {
+          body += '.*';
+          i += 1;
+        }
+      } else {
+        body += '[^/]*';
+      }
+    } else if (ch === '?') {
+      body += '[^/]';
+    } else if ('\\^$.|+()[]{}'.includes(ch)) {
+      body += `\\${ch}`;
+    } else {
+      body += ch;
+    }
+  }
+
+  const source = anchored ? `^${body}(?:/.*)?$` : `(?:^|/)${body}(?:/.*)?$`;
+  const rx = new RegExp(source);
+  regexCache.set(pattern, rx);
+  return rx;
+}
+
+export interface EffectiveIgnorePatterns {
+  readonly patterns: readonly string[];
+}
+
+/**
+ * Merges the built-in defaults with the caller's patterns. A caller pattern
+ * that starts with `!` removes a default (e.g. `!tests` re-enables scanning
+ * test directories); everything else is additive, so a user config can never
+ * silently drop `.git` from the ignore list.
+ */
+export function resolveIgnorePatterns(configured: readonly string[]): string[] {
+  const negated = new Set(
+    configured.filter((p) => p.startsWith('!')).map((p) => p.slice(1).trim().replace(/^\/+|\/+$/g, '')),
+  );
+  const merged: string[] = [];
+  const seen = new Set<string>();
+  const add = (raw: string): void => {
+    const p = raw.trim();
+    if (!p || p.startsWith('#') || p.startsWith('!')) return;
+    const key = p.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    if (seen.has(key)) return;
+    seen.add(key);
+    merged.push(p);
+  };
+
+  for (const def of DEFAULT_IGNORE_PATTERNS) {
+    if (negated.has(def.replace(/^\/+|\/+$/g, ''))) continue;
+    add(def);
+  }
+  for (const pattern of configured) add(pattern);
+  return merged;
+}
+
 function matchesIgnore(relPath: string, patterns: readonly string[]): boolean {
   const normalized = relPath.replace(/\\/g, '/');
-  const segments = normalized.split('/');
-  for (const raw of patterns) {
-    const p = raw.replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+$/, '');
-    if (!p) continue;
-    if (normalized === p || segments.includes(p)) return true;
-    if (p.startsWith('*.') && normalized.endsWith(p.slice(1))) return true;
+  for (const pattern of patterns) {
+    if (compileIgnoreGlob(pattern).test(normalized)) return true;
   }
   return false;
 }
@@ -53,7 +133,7 @@ export function walkFiles(
   ignorePatterns: readonly string[],
   maxFileSizeBytes: number,
 ): WalkResult {
-  const allIgnores = [...ignorePatterns, ...loadGitignorePatterns(rootDir)];
+  const allIgnores = resolveIgnorePatterns([...ignorePatterns, ...loadGitignorePatterns(rootDir)]);
   const files: WalkedFile[] = [];
   let skippedCount = 0;
 

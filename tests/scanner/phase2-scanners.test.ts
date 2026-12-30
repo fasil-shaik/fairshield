@@ -17,6 +17,8 @@ describe('scanner/phase2 (external adapters & OSV)', () => {
   });
 
   it('normalizes semgrep, trivy, and gitleaks JSON outputs and skips missing binaries', async () => {
+    // Semgrep only runs with a local rule file unless the hosted registry is opted into.
+    writeFileSync(join(dir, 'fairshield-semgrep.yml'), 'rules: []\n');
     const execMock = async (cmd: string) => {
       if (cmd === 'semgrep') {
         return {
@@ -97,7 +99,8 @@ describe('scanner/phase2 (external adapters & OSV)', () => {
     const findings = await queryOsvDependencies(dir, fetchMock);
     expect(findings).toHaveLength(1);
     expect(findings[0]?.ruleId).toBe('OSV:GHSA-35jh-r3h4-6jhm');
-    expect(findings[0]?.severity).toBe('high');
+    // CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H scores 9.8, which is critical
+    expect(findings[0]?.severity).toBe('critical');
     expect(findings[0]?.file).toBe('package.json');
   });
 });
