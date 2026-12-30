@@ -76,7 +76,7 @@ function readContextLines(rootDir: string, file: string, line: number, radius = 
 }
 
 const DANGEROUS_AI_OUTPUT_RX =
-  /(?:\|\s*(?:ba|z|k|da)?sh\b|\|\s*python\d*\b|\b(?:bash|sh|zsh)\s+-c\b|\brm\s+-[a-z]*r[a-z]*f\b|\biex\b|\bDownloadString\b|\bpowershell\b[^;\n]*-enc|\bInvoke-Expression\b|<script\b|<svg\b[^>\n]*\bon\w+=|\bFunction\s*\(|\beval\s*\(|\bchmod\s+(?:0?777|a\+rwx))/i;
+  /(?:\|\s*(?:ba|z|k|da)?sh\b|\|\s*(?:perl|python\d*|ruby|node|php)\b|\b(?:curl|wget|nc|ncat|netcat|socat|telnet|ftp|tftp)\b|\b(?:bash|sh|zsh|ksh|powershell|pwsh|cmd\.exe)\s+-[a-z]*[ce]|\b(?:rm\s+-[a-z]*r[a-z]*f|chmod\s+(?:[0-7]*777|(?:[ugo]+|a)[+=]rwx)|chown\b|mkfifo\b)|:\(\)\s*\{[^}]*:\s*\|\s*:|\b(?:os\.(?:system|popen|exec\w*)|subprocess\.(?:run|Popen|call|check_output)|child_process|execSync|spawnSync|ShellExecute|WScript\.Shell|Invoke-Expression|\biex\b|DownloadString|WebClient)\b|\b(?:eval|exec)\s*\(|\bnew\s+Function\b|\bFunction\s*\(|<(?:script|svg|iframe|object|embed)\b|\bon\w+\s*=)/i;
 
 const DIFF_ALLOWLIST_RX = /(?:^|\n)(?:---\s+\S|\+\+\+\s+\S|@@\s+-\d+|diff\s+--git\s|[+-][^\s+-])|```/;
 const SAFE_EXPR_ALLOWLIST_RX = /^[a-zA-Z_$][\w.$[\]()'"`]*$/;

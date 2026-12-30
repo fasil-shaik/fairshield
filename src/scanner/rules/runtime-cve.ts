@@ -69,8 +69,17 @@ export function scanRuntimeCves(file: WalkedFile): Finding[] {
 
   if (/(?:^|\/)Dockerfile(?:\.[^/]+)?$/i.test(p)) {
     const lines = file.content.split(/\r?\n/);
+    const dockerVars = new Map<string, string>();
     for (let i = 0; i < lines.length; i++) {
-      const line = lines[i] ?? '';
+      const rawLine = lines[i] ?? '';
+      const argM = /^\s*(?:ARG|ENV)\s+([A-Za-z_]\w*)\s*=\s*["']?([^\s"']+)["']?/i.exec(rawLine);
+      if (argM?.[1] && argM[2]) {
+        dockerVars.set(argM[1], argM[2]);
+      }
+      const line = rawLine.replace(/\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)/g, (m, k1: string | undefined, k2: string | undefined) => {
+        const key = k1 ?? k2 ?? '';
+        return dockerVars.get(key) ?? m;
+      });
       const phpM = /^\s*FROM\s+(?:[\w./-]+\/)?php:(\d+\.\d+(?:\.\d+)?)/i.exec(line);
       if (phpM?.[1]) {
         const isFloating = !/^\d+\.\d+\.\d+$/.test(phpM[1]);
@@ -229,9 +238,9 @@ export function scanRuntimeCves(file: WalkedFile): Finding[] {
           findings.push({
             ruleId: 'FS-CVE-PY-001',
             pack: 'infra-manifests',
-            severity: 'medium',
+            severity: op === '>=' ? 'low' : 'medium',
             title: `End-of-life Python requirement (${spec}) in pyproject.toml`,
-            message: `requires-python "${spec}" targets EOL Python (< 3.11).`,
+            message: `requires-python "${spec}" ${op === '>=' ? 'permits' : 'targets'} EOL Python (< 3.11).`,
             file: p,
             line: i + 1,
             cwe: 'CWE-1104',

@@ -107,8 +107,9 @@ function collectPathValues(
 }
 
 function decodeRepeatedly(val: string): string {
-  let decoded = val
-    .replace(/[\p{Cf}\u034F]/gu, '')
+  const stripInvisibles = (s: string): string =>
+    s.replace(/[\p{Cf}\u034F\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/gu, '');
+  let decoded = stripInvisibles(val)
     .normalize('NFKC')
     .replace(/%u([0-9a-f]{4})/gi, (_m, hex: string) => String.fromCharCode(parseInt(hex, 16)))
     .replace(/%(?:c0%ae|e0%80%ae|f0%80%80%ae)/gi, '.')
@@ -121,7 +122,7 @@ function decodeRepeatedly(val: string): string {
       decoded = next;
     } catch { break; }
   }
-  return decoded.replace(/[\p{Cf}\u034F]/gu, '').normalize('NFKC');
+  return stripInvisibles(decoded).normalize('NFKC');
 }
 
 function isInside(root: string, candidate: string): boolean {
@@ -150,29 +151,40 @@ export function detectPathTraversal(args: Record<string, unknown>, allowedRoots:
   for (const { key, val, pathKey } of collectPathValues(args)) {
     const decoded = decodeRepeatedly(val);
     if (decoded.includes('\0')) return `Null byte blocked in "${key}"`;
-    if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(decoded) || decoded.startsWith('\\\\')) {
-      return `Path traversal or UNC path blocked in "${key}": ${val}`;
+    if (decoded.startsWith('\\\\') || /^~[\\/]/.test(decoded)) {
+      return `Path traversal, home, or UNC path blocked in "${key}": ${val}`;
     }
+    const hasDotDot = /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(decoded);
+    const normalizedSlashes = decoded.replace(/^\/+/, '/');
+    const windowsAbs = /^[a-z]:[\\/]/i.test(decoded);
     if (!pathKey) {
-      if (/^(?:\/(?:etc|proc|sys|dev|boot|root|private\/etc)(?:\/|$)|[a-z]:[\\/]windows(?:[\\/]|$))/i.test(decoded)) {
+      if (hasDotDot) {
+        return `Path traversal or UNC path blocked in "${key}": ${val}`;
+      }
+      if (
+        /^\/(?:etc|proc|sys|dev|boot|root|private\/etc)(?:\/|$)/i.test(normalizedSlashes) ||
+        /^[a-z]:[\\/]windows(?:[\\/]|$)/i.test(decoded) ||
+        /(?:^|[\\/])\.(?:env|ssh|aws|git-credentials)(?:[\\/]|$)/i.test(normalizedSlashes)
+      ) {
         return `Sensitive system path blocked in "${key}": ${val}`;
       }
       continue;
     }
-    const windowsAbs = /^[a-z]:[\\/]/i.test(decoded);
-    if (isAbsolute(decoded) || windowsAbs) {
+    if (isAbsolute(normalizedSlashes) || windowsAbs) {
       if (allowedRoots.length === 0) return `Absolute path blocked (no allowedRoots configured) in "${key}": ${val}`;
-      const resolved = resolve(decoded);
+      const resolved = resolve(normalizedSlashes);
       const real = realCandidate(resolved);
       const insideAny = allowedRoots.some((root) => isInside(root, resolved) && isInside(realCandidate(resolve(root)), real));
       if (!insideAny) return `Path outside allowed roots in "${key}": ${val}`;
     } else if (allowedRoots.length > 0) {
-      // Relative paths resolve against the first allowed root; symlink escapes are blocked.
+      // Relative paths (including a/../b.txt) resolve against the first allowed root; escapes are blocked.
       const resolved = resolve(allowedRoots[0]!, decoded);
       const real = realCandidate(resolved);
-      if (!allowedRoots.some((root) => isInside(realCandidate(resolve(root)), real))) {
-        return `Path escapes allowed roots via symlink in "${key}": ${val}`;
+      if (!allowedRoots.some((root) => isInside(root, resolved) && isInside(realCandidate(resolve(root)), real))) {
+        return `Path escapes allowed roots in "${key}": ${val}`;
       }
+    } else if (hasDotDot) {
+      return `Path traversal or UNC path blocked in "${key}": ${val}`;
     }
   }
   return null;

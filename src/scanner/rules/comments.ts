@@ -1,11 +1,20 @@
+export interface MaskCommentOptions {
+  readonly maskHeredocs?: boolean;
+}
+
 /**
- * String- and line-comment-aware comment masking for static rule packs.
+ * String-, heredoc-, and line-comment-aware comment masking for static rule packs.
  * Preserves newline characters so reported line numbers remain exact.
  */
-export function maskCodeComments(content: string, relativePath: string): string {
+export function maskCodeComments(
+  content: string,
+  relativePath: string,
+  options: MaskCommentOptions = {},
+): string {
   const isPy = /\.py$/i.test(relativePath);
   const isRb = /\.rb$/i.test(relativePath);
   const isPhp = /\.php$/i.test(relativePath);
+  const isGo = /\.go$/i.test(relativePath);
   const isRust = /\.rs$/i.test(relativePath);
   const isSh = /\.(?:sh|bash|zsh|ksh)$/i.test(relativePath);
   const isCStyle = /\.(?:[cm]?[jt]sx?|php|java|go|rs|c|cpp|cc|h|hpp|cs)$/i.test(relativePath);
@@ -18,6 +27,48 @@ export function maskCodeComments(content: string, relativePath: string): string 
 
   const pushMasked = (ch: string): void => {
     out.push(ch === '\n' || ch === '\r' ? ch : ' ');
+  };
+
+  const pushHeredocChar = (ch: string): void => {
+    if (options.maskHeredocs) {
+      pushMasked(ch);
+    } else {
+      out.push(ch);
+    }
+  };
+
+  const consumeHeredocBody = (tag: string, allowIndent: boolean, allowPhpSemi: boolean): void => {
+    // Finish the opening line first (preserving any code like `;` or `| cmd`)
+    while (i < len && content[i] !== '\n') {
+      out.push(content[i]!);
+      i++;
+    }
+    if (i < len && content[i] === '\n') {
+      out.push(content[i]!);
+      i++;
+    }
+    while (i < len) {
+      const lineEndIdx = content.indexOf('\n', i);
+      const lineEnd = lineEndIdx === -1 ? len : lineEndIdx;
+      const line = content.slice(i, lineEnd).replace(/\r$/, '');
+      const trimmed = allowIndent ? line.replace(/^\s+/, '') : line;
+      const isClosing = allowPhpSemi
+        ? trimmed === tag || trimmed === `${tag};`
+        : trimmed === tag;
+      for (let k = i; k < lineEnd; k++) {
+        if (isClosing) {
+          out.push(content[k]!);
+        } else {
+          pushHeredocChar(content[k]!);
+        }
+      }
+      i = lineEnd;
+      if (i < len && content[i] === '\n') {
+        out.push(content[i]!);
+        i++;
+      }
+      if (isClosing) break;
+    }
   };
 
   while (i < len) {
@@ -38,6 +89,39 @@ export function maskCodeComments(content: string, relativePath: string): string 
         i++;
       }
       continue;
+    }
+
+    // PHP heredoc / nowdoc: <<<EOD, <<<'EOD', <<<"EOD"
+    if (isPhp && ch === '<' && content.startsWith('<<<', i)) {
+      const m = /^<<<[ \t]*(?:(['"])([A-Za-z_]\w*)\1|([A-Za-z_]\w*))[ \t]*\r?(?:\n|$)/.exec(content.slice(i, i + 128));
+      const tag = m?.[2] ?? m?.[3];
+      if (tag) {
+        consumeHeredocBody(tag, true, true);
+        continue;
+      }
+    }
+
+    // Ruby heredoc: <<EOD, <<-EOD, <<~EOD
+    if (isRb && ch === '<' && content[i + 1] === '<' && content[i + 2] !== '<' && content[i + 2] !== '=') {
+      const prev = i > 0 ? content[i - 1]! : '';
+      if (!/[a-zA-Z0-9_)\]]/.test(prev)) {
+        const m = /^<<([-~]?)(?:(['"`])([A-Za-z_]\w*)\2|([A-Za-z_]\w*))/.exec(content.slice(i, i + 128));
+        const tag = m?.[3] ?? m?.[4];
+        if (tag) {
+          consumeHeredocBody(tag, Boolean(m?.[1]), false);
+          continue;
+        }
+      }
+    }
+
+    // Shell heredoc: <<EOF, <<-EOF, <<'EOF', <<"EOF" (not <<< here-string)
+    if (isSh && ch === '<' && content[i + 1] === '<' && content[i + 2] !== '<') {
+      const m = /^<<(-?)[ \t]*(?:(['"])([A-Za-z_]\w*)\2|([A-Za-z_]\w*))/.exec(content.slice(i, i + 128));
+      const tag = m?.[3] ?? m?.[4];
+      if (tag) {
+        consumeHeredocBody(tag, m?.[1] === '-', false);
+        continue;
+      }
     }
 
     // C-style line comment //
@@ -117,13 +201,14 @@ export function maskCodeComments(content: string, relativePath: string): string 
     // String literals: copy verbatim so /* or # inside strings never starts a comment
     if (ch === '"' || ch === "'" || ch === '`') {
       const quote = ch;
+      const rawBackticks = isGo && quote === '`';
       out.push(ch);
       i++;
       while (i < len) {
         const sc = content[i]!;
         out.push(sc);
         i++;
-        if (sc === '\\' && i < len) {
+        if (!rawBackticks && sc === '\\' && i < len) {
           out.push(content[i]!);
           i++;
         } else if (sc === quote) {

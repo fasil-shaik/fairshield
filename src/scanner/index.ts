@@ -65,14 +65,14 @@ export async function scanPath(targetDir: string, options: ScanOptions = {}): Pr
       findings.push(...runPolyglotRules(maskedFile));
     }
     if (enabled.has('infra-manifests')) {
-      const infraMasked = maskCodeComments(file.content, file.relativePath);
+      const infraMasked = maskCodeComments(file.content, file.relativePath, { maskHeredocs: true });
       const infraFile = infraMasked === file.content ? file : { ...file, content: infraMasked };
       const infraLines = infraFile.content.split(/\r?\n/);
       findings.push(
         ...runRegexRules(infraFile, INFRA_REGEX_RULES).filter((f) => {
           if (f.ruleId !== 'FS-INF-009') return true;
           const lineText = infraLines[f.line - 1] ?? '';
-          return !/^\s*echo\s+(?:"[^$`"]*"|'[^']*')\s*(?:;.*)?$/i.test(lineText);
+          return !/^\s*(?:echo|printf)\s+(?:"[^$`"]*"|'[^']*')\s*(?:;.*)?$/i.test(lineText);
         }),
       );
       findings.push(...runRegexRules(file, CONFIG_FILE_RULES));
