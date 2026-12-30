@@ -99,6 +99,9 @@ export function renderDashboardHtml(): string {
       <option value="rate_limit">rate_limit</option>
     </select>
     <button id="load" type="button">Load Audit Log</button>
+    <form method="post" action="/dashboard/logout" style="display:inline">
+      <button type="submit">Sign out</button>
+    </form>
     <span id="status"></span>
   </div>
   <div class="cards">
@@ -150,13 +153,13 @@ async function refresh() {
   const tok = tokEl.value.trim();
   statusEl.textContent = 'Loading...';
   // With a dashboard session cookie no token is needed; a typed token wins.
-  const res = await fetch('/api/audit', tok ? { headers: { Authorization: 'Bearer ' + tok } } : {});
+  const res = await fetch('/api/audit?limit=1000', tok ? { headers: { Authorization: 'Bearer ' + tok } } : {});
   if (!res.ok) { statusEl.textContent = 'Auth failed (HTTP ' + res.status + ')'; return; }
   const data = await res.json();
   cachedEntries = data.entries || [];
   const counts = { allow: 0, deny: 0, redact: 0, rate_limit: 0 };
   for (const e of cachedEntries) { if (counts[e.decision] !== undefined) counts[e.decision]++; }
-  document.getElementById('c-total').textContent = String(cachedEntries.length);
+  document.getElementById('c-total').textContent = String(data.total ?? cachedEntries.length);
   document.getElementById('c-allow').textContent = String(counts.allow);
   document.getElementById('c-deny').textContent = String(counts.deny);
   document.getElementById('c-redact').textContent = String(counts.redact);

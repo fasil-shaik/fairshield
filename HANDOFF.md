@@ -18,7 +18,7 @@ how each change was proved, what I left alone, and the decisions taken.
 ```bash
 npm ci
 npm run typecheck
-npm test          # 72 tests, 14 files
+npm test          # 82 tests, 15 files
 npm run build
 node dist/cli/index.js scan . --format console   # self-scan: exit 0
 ```
@@ -210,11 +210,11 @@ repo instead of a 404.
   callers, but it cannot resolve DNS, so it only sees IP literals and local
   hostnames. That is documented in its doc comment and in the README; the
   gateway and `check-call` use `evaluateRequestAsync()`.
-- **How path traversal is scoped.** It checks values under path-named keys
-  (`path`, `file`, `src`, `target`, ...) at any depth, not every string in the
-  argument tree: scanning file contents for `..` would deny legitimate writes
-  whose contents mention a relative import. Muse's `realpath` check on top of
-  that is kept.
+- **How path traversal is scoped.** Traversal segments are checked in every
+  non-content string at any depth (any key name); absolute-path and symlink
+  checks apply to path-named keys and `file://` values. Content-shaped keys
+  are exempt: scanning file contents for `..` would deny legitimate writes
+  whose contents mention a relative import.
 - **`docs/DESIGN.md` wording.** I kept the original design content rather than
   rewriting it, so the history of the decisions stays readable.
 - **Nothing outside this repo.**
@@ -242,9 +242,10 @@ The four open questions from the review, plus push access, were settled on
    `fairshield-semgrep.yml` or `.fairshield/semgrep.yml`. `--config auto`, which
    uploads code to Semgrep, needs the explicit `--semgrep-remote-registry` flag,
    documented in the README scan options and in the SECURITY.md network section.
-5. **Shared rate-limit store: out of scope.** Limits stay in memory and per
-   process. README and SECURITY.md state it as a known limitation with the
-   workaround (one gateway per budget, or a shared limiter in front).
+5. **Shared rate-limit store: out of scope.** Limits are per process (state
+   persists to `rate-limit-state.json` beside the audit log, so a restart does
+   not reset them, but two processes do not share a budget). README and
+   SECURITY.md state it as a known limitation.
 
 ## Pull request #1
 
@@ -281,3 +282,56 @@ keys (`mcpToolPins`, `semanticCheck`, `upstreamTimeoutMs`,
 his allowlist with real validation, not by loosening it. His fail-closed unknown
 agents are kept as the default; my tests register agents instead of asking for a
 looser default.
+
+## Inspection fixes (branch `fix/inspection-flaws-10`)
+
+A follow-up inspection of `main` at `d5f2ce6` (baseline verified by running it:
+72 tests / 14 files, self-scan exit 0 with 0 critical/high — the earlier
+"59 tests" claim was stale) found ten remaining flaws. `1a7ec8b` had already
+fixed the double audit entry and the MCP upstream redirect; the rest are fixed
+on this branch, each with a regression test in
+`tests/gateway/inspection-fixes.test.ts` (82 tests / 15 files total):
+
+1. **Audit HMAC verification was broken** — the head MAC was computed without
+   `macAlg` on write and with it on verify, so a legitimate keyed log failed.
+   Both sides now MAC the same canonical head; a keyed verify against an
+   unkeyed log also fails.
+2. **Deleting only the audit anchor verified as intact.** A missing head
+   record now fails verification and refuses startup/recording.
+3. **Semantic deny still consumed quota** (one audit entry was already fixed).
+   Charging is deferred until the semantic verdict allows the call.
+4. **MCP methods other than `tools/call`/`resources/read` were forwarded
+   unguarded**, and `resources/read` redaction was not forwarded. Every method
+   is now guarded/charged/audited in both the HTTP proxy and the stdio
+   wrapper, and redacted params are forwarded for all methods.
+5. **Dashboard session cookie authenticated every endpoint**, with no logout
+   and unbounded sessions. It now scopes to `GET /dashboard` + admin
+   `GET /api/audit`, `POST /dashboard/logout` revokes it, and live sessions
+   are capped at 100 (oldest evicted).
+6. **SSRF fail-open edges**: hostnames past the 16-host cap were ignored and
+   DNS failures were allowed. Both now block, as does an empty resolution.
+   IPv6 classification is a real parser covering multicast, site-local,
+   discard, documentation, Teredo, ORCHID, 6to4, NAT64 (incl. local-use),
+   SRv6 and v4-mapped forms. TOCTOU between resolution and fetch remains a
+   documented limit.
+7. **Path traversal under unlisted keys** (`location`, `uriPath`, arbitrary
+   names) was missed. Traversal segments are now checked in every non-content
+   string; path-key matching is suffix/prefix aware; `file://` values get
+   absolute-path checks. (This also fixed `file://` URIs being misread as
+   bare SSRF hosts.)
+8. **Semantic-check fetch followed redirects.** It now sends
+   `redirect: 'error'`, like the MCP upstream fetch.
+9. **`/api/audit` crashed on a corrupt line and returned the whole log.** It
+   now answers 500 with the verification verdict (admin) and paginates via
+   `?limit=&offset=` with `total` in the response. A top-level handler guard
+   turns any other handler failure into a 500 instead of a hang.
+10. **Docs drift**: README gained the gateway/session/MCP/semantic/config
+    coverage it was claimed to have; SECURITY.md no longer claims a log id,
+    and its rate-limit/audit statements match the code; this file's stale
+    claims are corrected above.
+
+Remaining limits, unchanged: pattern-based scanner (no AST/taint), heuristic
+detectors (not a sandbox), synchronous library SSRF cannot resolve DNS,
+DNS-rebinding TOCTOU inside fetching tools, per-process rate limits, and an
+attacker who can rewrite both audit files (plus the HMAC key, if set) can
+forge history — ship logs off-box.

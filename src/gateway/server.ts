@@ -16,6 +16,7 @@ import { verifyMcpToolPins } from './mcp-pinning.js';
 
 const SESSION_COOKIE = 'fs_dash';
 const SESSION_TTL_MS = 60 * 60 * 1000;
+const MAX_DASHBOARD_SESSIONS = 100;
 
 interface DashboardSession {
   readonly agentId: string;
@@ -108,6 +109,7 @@ function makeSemanticEvaluator(
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ agentId: req.agentId, tool: req.tool, args: req.args }),
         signal: controller.signal,
+        redirect: 'error',
       });
       if (!res.ok) return { block: false };
       const data = (await res.json()) as Record<string, unknown>;
@@ -154,11 +156,31 @@ export async function startGatewayServer(config: FairShieldConfig): Promise<Star
     return findAgent(session.agentId) ?? null;
   }
 
+  /** Bearer <redacted> only. A dashboard session cookie never authenticates API/MCP calls. */
   function authenticate(req: IncomingMessage): AgentPolicy | null {
-    return authenticateBearerToken(req.headers['authorization'], config.gateway.agents) ?? sessionAgent(req);
+    return authenticateBearerToken(req.headers['authorization'], config.gateway.agents);
   }
 
-  const server = createServer(async (req, res) => {
+  /** Dashboard surfaces only: admin bearer <redacted>, or an admin dashboard session. */
+  function authenticateDashboard(req: IncomingMessage): AgentPolicy | null {
+    const agent = authenticate(req) ?? sessionAgent(req);
+    return agent && agent.role === 'admin' ? agent : null;
+  }
+
+  function pruneSessions(): void {
+    const now = Date.now();
+    for (const [sid, session] of sessions) {
+      if (session.expiresAt < now) sessions.delete(sid);
+    }
+    // Bound memory: evict oldest sessions past the cap.
+    while (sessions.size >= MAX_DASHBOARD_SESSIONS) {
+      const oldest = sessions.keys().next().value as string | undefined;
+      if (!oldest) break;
+      sessions.delete(oldest);
+    }
+  }
+
+  const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const pathname = (req.url ?? '/').split('?')[0] ?? '/';
 
     if (req.method === 'GET' && pathname === '/healthz') {
@@ -167,8 +189,8 @@ export async function startGatewayServer(config: FairShieldConfig): Promise<Star
     }
 
     if (req.method === 'GET' && pathname === '/dashboard') {
-      const admin = authenticate(req);
-      if (!admin || admin.role !== 'admin') {
+      const admin = authenticateDashboard(req);
+      if (!admin) {
         sendHtml(res, 401, renderDashboardLoginHtml('Sign in with an admin agent token.'));
         return;
       }
@@ -191,6 +213,7 @@ export async function startGatewayServer(config: FairShieldConfig): Promise<Star
         sendHtml(res, 401, renderDashboardLoginHtml('That token is not an admin agent token.'));
         return;
       }
+      pruneSessions();
       const sid = randomBytes(32).toString('hex');
       sessions.set(sid, { agentId: policy.agentId, expiresAt: Date.now() + SESSION_TTL_MS });
       res.writeHead(303, {
@@ -203,7 +226,23 @@ export async function startGatewayServer(config: FairShieldConfig): Promise<Star
       return;
     }
 
-    const agent = authenticate(req);
+    if (req.method === 'POST' && pathname === '/dashboard/logout') {
+      const sid = parseCookies(req.headers['cookie'])[SESSION_COOKIE];
+      if (sid) sessions.delete(sid);
+      res.writeHead(303, {
+        Location: '/dashboard',
+        'Set-Cookie': `${SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`,
+      });
+      res.end();
+      return;
+    }
+
+    // /api/audit is the one API surface a dashboard session may read (admin
+    // scope); every other endpoint requires a bearer <redacted>.
+    const agent =
+      req.method === 'GET' && pathname === '/api/audit'
+        ? (authenticate(req) ?? authenticateDashboard(req))
+        : authenticate(req);
     if (!agent) {
       guard.recordAuthFailure(req.url ?? '/', 'Unauthorized: valid Bearer token required', req.socket.remoteAddress ?? 'unknown');
       sendJson(res, 401, { error: 'Unauthorized: valid Bearer token required' });
@@ -212,23 +251,54 @@ export async function startGatewayServer(config: FairShieldConfig): Promise<Star
 
     if (req.method === 'GET' && pathname === '/api/audit') {
       const logPath = config.gateway.auditLogPath;
-      const entries: AuditEvent[] = existsSync(logPath)
-        ? readFileSync(logPath, 'utf8')
-            .split(/\r?\n/)
-            .filter((l) => l.trim().length > 0)
-            .map((l) => JSON.parse(l) as AuditEvent)
-        : [];
-
-      if (agent.role === 'admin') {
-        sendJson(res, 200, { scope: 'admin', verification: verifyAuditLog(logPath), entries });
+      const query = new URL(req.url ?? '/api/audit', 'http://localhost').searchParams;
+      const parsePageParam = (name: string, fallback: number): number | null => {
+        const raw = query.get(name);
+        if (raw === null) return fallback;
+        if (!/^\d+$/.test(raw)) return null;
+        return Number(raw);
+      };
+      const limit = parsePageParam('limit', 200);
+      const offset = parsePageParam('offset', 0);
+      if (limit === null || offset === null || limit < 1 || limit > 1000) {
+        sendJson(res, 400, { error: 'limit must be an integer 1-1000 and offset a non-negative integer' });
         return;
       }
-      // Non-admin agents may only see their own trail; the chain verdict covers
-      // the whole file, so it is admin-only.
+      let entries: AuditEvent[] = [];
+      try {
+        entries = existsSync(logPath)
+          ? readFileSync(logPath, 'utf8')
+              .split(/\r?\n/)
+              .filter((l) => l.trim().length > 0)
+              .map((l, i) => {
+                try {
+                  return JSON.parse(l) as AuditEvent;
+                } catch {
+                  throw new Error(`Audit log line ${i + 1} is corrupt JSON`);
+                }
+              })
+          : [];
+      } catch (err) {
+        sendJson(res, 500, {
+          error: err instanceof Error ? err.message : 'Audit log could not be read',
+          scope: agent.role === 'admin' ? 'admin' : 'agent',
+          verification: agent.role === 'admin' ? verifyAuditLog(logPath) : null,
+          entries: [],
+          total: 0,
+          limit,
+          offset,
+        });
+        return;
+      }
+      const scoped = agent.role === 'admin' ? entries : entries.filter((e) => e.agentId === agent.agentId);
       sendJson(res, 200, {
-        scope: 'agent',
-        verification: null,
-        entries: entries.filter((e) => e.agentId === agent.agentId),
+        scope: agent.role === 'admin' ? 'admin' : 'agent',
+        // The chain verdict covers the whole file, so it is admin-only.
+        verification: agent.role === 'admin' ? verifyAuditLog(logPath) : null,
+        entries: scoped.slice(offset, offset + limit),
+        total: scoped.length,
+        limit,
+        offset,
       });
       return;
     }
@@ -272,16 +342,35 @@ export async function startGatewayServer(config: FairShieldConfig): Promise<Star
       }
       const pins = config.gateway.mcpToolPins[upstreamKey];
 
+      if (!method) {
+        sendJson(res, 400, {
+          jsonrpc: '2.0',
+          id: rpcId,
+          error: { code: -32600, message: 'Invalid Request: method is required' },
+        });
+        return;
+      }
+
+      // Every MCP method is guarded, charged and audited -- not just
+      // tools/call. prompts/get, resources/read, completion/complete and
+      // friends carry the same payload surface, and discovery methods
+      // (tools/list, prompts/list, initialize, ping) are not a free,
+      // unaudited channel either.
       let forwardBody = body;
-      if (method === 'tools/call' || method === 'resources/read') {
-        const toolName = method === 'tools/call' ? String(params['name'] ?? 'mcp_tool') : 'resources/read';
+      {
+        const toolName = method === 'tools/call' ? String(params['name'] ?? 'mcp_tool') : method;
         const args = (
           method === 'tools/call' && params['arguments'] && typeof params['arguments'] === 'object'
             ? params['arguments']
             : params
         ) as Record<string, unknown>;
 
-        if (pins && Object.keys(pins).length > 0 && !Object.prototype.hasOwnProperty.call(pins, toolName)) {
+        if (
+          method === 'tools/call' &&
+          pins &&
+          Object.keys(pins).length > 0 &&
+          !Object.prototype.hasOwnProperty.call(pins, toolName)
+        ) {
           sendJson(res, 403, {
             jsonrpc: '2.0',
             id: rpcId,
@@ -306,11 +395,13 @@ export async function startGatewayServer(config: FairShieldConfig): Promise<Star
           });
           return;
         }
-        if (verdict.decision === 'redact' && method === 'tools/call') {
-          forwardBody = {
-            ...body,
-            params: { ...params, arguments: verdict.redactedPayload },
-          };
+        if (verdict.decision === 'redact') {
+          // Redacted arguments are what gets forwarded, for every method
+          // (resources/read included), not just tools/call.
+          forwardBody =
+            method === 'tools/call'
+              ? { ...body, params: { ...params, arguments: verdict.redactedPayload } }
+              : { ...body, params: verdict.redactedPayload };
         }
       }
 
@@ -392,6 +483,14 @@ export async function startGatewayServer(config: FairShieldConfig): Promise<Star
     }
 
     sendJson(res, 404, { error: 'Not found' });
+  };
+
+  const server = createServer((req, res) => {
+    // Corrupt state or a handler bug must answer 500, not hang/crash the gateway.
+    handleRequest(req, res).catch(() => {
+      if (!res.headersSent) sendJson(res, 500, { error: 'Internal gateway error' });
+      else res.end();
+    });
   });
 
   await new Promise<void>((resolveListen) => {

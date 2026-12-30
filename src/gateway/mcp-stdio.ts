@@ -88,10 +88,45 @@ export function attachMcpStdioProxy(
         unknown
       >;
 
-      if (method === 'tools/call' || method === 'resources/read') {
-        const tool = method === 'tools/call' ? String(params['name'] ?? 'mcp_tool') : 'resources/read';
+      if (!method) {
+        // A client response to a server-initiated request (e.g. sampling):
+        // run it through response policy instead of forwarding it raw.
+        if (rpc['result'] !== undefined || rpc['error'] !== undefined) {
+          const check = guard.evaluateResponse({
+            agentId,
+            tool: 'mcp_stdio_client_response',
+            response: rpc['result'] ?? rpc['error'],
+          });
+          if (!check.allowed) {
+            writeLine(streams.clientOut, {
+              jsonrpc: '2.0',
+              id: rpcId,
+              error: { code: -32003, message: `FairShield blocked client response: ${check.reasons.join('; ')}` },
+            });
+            return;
+          }
+          if (check.redactedPayload !== undefined && rpc['result'] !== undefined) {
+            writeLine(streams.serverIn, { ...rpc, result: check.redactedPayload });
+            return;
+          }
+          writeLine(streams.serverIn, rpc);
+          return;
+        }
+        writeLine(streams.clientOut, {
+          jsonrpc: '2.0',
+          id: rpcId,
+          error: { code: -32600, message: 'Invalid Request: method is required' },
+        });
+        return;
+      }
+
+      // Every method is guarded/charged/audited, not just tools/call.
+      {
+        const tool = method === 'tools/call' ? String(params['name'] ?? 'mcp_tool') : method;
         const args = (
-          method === 'tools/call' ? (params['arguments'] ?? {}) : { uri: params['uri'] ?? '' }
+          method === 'tools/call' && params['arguments'] && typeof params['arguments'] === 'object'
+            ? params['arguments']
+            : params
         ) as Record<string, unknown>;
 
         // The stdio proxy runs in-process, so the synchronous detector set is
@@ -102,7 +137,7 @@ export function attachMcpStdioProxy(
             jsonrpc: '2.0',
             id: rpcId,
             error: {
-              code: -32003,
+              code: verdict.decision === 'rate_limit' ? -32029 : -32003,
               message: `FairShield blocked ${method}: ${verdict.reasons.join('; ')}`,
               data: verdict,
             },
@@ -110,11 +145,11 @@ export function attachMcpStdioProxy(
           return;
         }
 
-        if (verdict.redactedPayload && method === 'tools/call') {
-          const forwarded = {
-            ...rpc,
-            params: { ...params, arguments: verdict.redactedPayload },
-          };
+        if (verdict.decision === 'redact' && verdict.redactedPayload !== undefined) {
+          const forwarded =
+            method === 'tools/call'
+              ? { ...rpc, params: { ...params, arguments: verdict.redactedPayload } }
+              : { ...rpc, params: verdict.redactedPayload };
           writeLine(streams.serverIn, forwarded);
           return;
         }

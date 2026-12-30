@@ -4,7 +4,7 @@
 
 FairShield gives organizations two integrated layers of defense with zero runtime dependencies:
 1. **Tech-Agnostic Security Scanner & Org Reporter (`fairshield scan` / `fairshield report`):** Finds leaked secrets (AWS, GitHub, JWT, Slack, OpenAI/Anthropic, Stripe, Google, registry tokens, private keys, generic passwords), injection patterns, insecure Dockerfiles/CI/manifests, and overprivileged AI/MCP configs across any language—outputting **SARIF 2.1.0**, **JSON**, **Console**, and **HTML** reports. Found secrets are **redacted in every snippet and report format**.
-2. **Agent Fair-Usage & Anti-Exploit Gateway (`FairShieldGuard` / `fairshield guard`):** Authenticates agents via per-agent Bearer <redacted> (constant-time SHA-256), **fails closed for unknown agents**, blocks path traversal (including nested args and symlink escapes), dangerous shell commands, and SSRF (including embedded URLs and decimal/hex/octal IPs), redacts secrets and prompt-injection payloads, enforces per-agent sliding-window quotas that survive restarts, and writes a **SHA-256 hash-chained** audit log with a head record so tail truncation is detectable (including rejected `401` auth attempts). Each agent can only read its own audit entries.
+2. **Agent Fair-Usage & Anti-Exploit Gateway (`FairShieldGuard` / `fairshield guard`):** Authenticates agents via per-agent Bearer <redacted> (constant-time SHA-256), **fails closed for unknown agents**, blocks path traversal (including nested args and symlink escapes), dangerous shell commands, and SSRF (including embedded URLs and decimal/hex/octal IPs), redacts secrets and prompt-injection payloads, enforces per-agent sliding-window quotas that survive restarts, and writes a **SHA-256 hash-chained** audit log with a head record so tail truncation is detectable (including rejected `401` auth attempts). Each agent can only read its own audit entries; an `admin` agent reads all entries plus the chain verdict.
 
 ## Quickstart
 
@@ -41,6 +41,22 @@ node dist/cli/index.js verify-audit .fairshield/audit.jsonl
 
 Config is validated strictly: unknown keys, invalid severities, empty `allowedRoots`, malformed agent token hashes, and non-positive rate limits are rejected with a precise error instead of silently weakening a control. Unknown agents are denied by default; set `gateway.allowUnknownAgents: true` only for local experiments.
 
+## Gateway details
+
+- **Endpoints:** `GET /healthz`, `POST /v1/evaluate`, `POST /mcp?upstream=<name>`, `GET /dashboard`, `POST /dashboard/session`, `POST /dashboard/logout`, `GET /api/audit?limit=200&offset=0` (limit 1–1000; response carries `total`, `limit`, `offset`).
+- **Dashboard sessions:** Only an `admin` agent token can sign in. The session cookie (`HttpOnly`, `SameSite=Strict`, 1 hour, at most 100 live sessions, oldest evicted) authenticates **only** `GET /dashboard` and admin `GET /api/audit` — never `/v1/evaluate` or `/mcp`, which always require a bearer <redacted>. `POST /dashboard/logout` revokes the session.
+- **MCP proxy:** Every JSON-RPC method (`tools/call`, `resources/read`, `prompts/get`, `tools/list`, `initialize`, ...) is guarded, charged against quota and audited; redacted arguments are what gets forwarded. The same applies to the `mcp-stdio` wrapper (synchronous detectors, no DNS). If an agent has `allowedTools`, MCP method names other than the tool name in `tools/call` must be listed too.
+- **Tool pins:** `gateway.mcpToolPins` (generate with `fairshield mcp-pin --url <mcp-url>`) refuses unpinned `tools/call`s and a `tools/list` whose definitions changed since pinning.
+- **Semantic check:** `gateway.semanticCheck: { url, timeoutMs }` posts each deterministically-allowed call to your endpoint; it can only escalate allow → deny, never override a deterministic deny. A semantic deny writes one audit entry and does not consume quota. If the endpoint cannot answer (including a refused redirect), the call is allowed — treat the endpoint as advisory, not a gate.
+- **Upstream limits:** `gateway.upstreamTimeoutMs` (default 10000), `gateway.maxUpstreamResponseBytes` (default 5 MiB), `gateway.maxMcpLineBytes` (default 1 MiB, stdio).
+- **Fair usage:** Sliding-window per-agent quotas. Denied calls (deterministic or semantic) do not consume quota. State persists in `rate-limit-state.json` beside the audit log, so quotas survive restarts; it is still per-process — two gateway processes do not share a budget.
+- **Scan options:** `--osv` (network), `--adapters semgrep,trivy,gitleaks` (Semgrep is offline by default and needs a local rule file; `--semgrep-remote-registry` uploads code to Semgrep), `--ai [--ai-provider ollama|openai]`, `--baseline <file>` / `--update-baseline <file>`.
+- **GitHub Action:** `action.yml` runs the scan, emits SARIF + HTML, uploads SARIF to code scanning, and exposes `sarif-file`, `html-file` and `exit-code` outputs.
+
+## Config reference (`gateway`)
+
+`port`, `host`, `allowedRoots`, `blockPathTraversal`, `blockDangerousCommands`, `blockSSRF`, `redactSecrets`, `promptInjectionAction` (`allow|redact|deny`), `rateLimit { maxRequests, windowMs, maxBudgetPerWindow? }`, `agents [{ agentId, tokenHashSha256, role?, allowedTools?, deniedTools?, rateLimit? }]`, `allowUnknownAgents`, `upstreams { <name>: { url, headers? } }`, `auditLogPath`, `mcpToolPins`, `semanticCheck { url, timeoutMs }`, `upstreamTimeoutMs`, `maxUpstreamResponseBytes`, `maxMcpLineBytes`. Unknown keys are rejected.
+
 ## Chrome Extension (Manifest V3)
 
 An unpacked Manifest V3 extension lives in [`extension/`](extension/) with two modes:
@@ -54,8 +70,9 @@ Load it in Chrome via `chrome://extensions` → **Enable Developer mode** → **
 FairShield is an offline, deterministic, zero-dependency baseline:
 - **Pattern & structural scanning only:** Does not perform cross-file AST/taint analysis, so multi-step data-flow vulnerabilities (e.g., broken access control, indirect XXE/deserialization) are out of scope. Use the semgrep/trivy/gitleaks adapters and OSV lookups (`--adapters`, `--osv`) for deeper coverage.
 - **Test & seed-data noise:** Static rules will flag hardcoded passwords or challenge fixtures under `test/` or `data/` unless excluded via `scanner.ignorePatterns` in `fairshield.config.json`.
-- **Gateway SSRF scope:** Blocks localhost/private/metadata targets including decimal/hex/octal and IPv4-mapped IPv6 forms, embedded URLs, and multi-pass URL-encoded traversal. DNS-rebinding and redirect-to-private-IP for arbitrary agent fetches still need enforcement in the fetching tool itself; FairShield's own upstream MCP fetch refuses redirects and times out after 10s.
-- **Audit head record:** Tail truncation is detected against `.fairshield/audit.jsonl.head.json`; an attacker who can rewrite both files can still forge history—ship audit logs to append-only storage for strong guarantees.
+- **Gateway SSRF scope:** Blocks localhost/private/metadata targets including decimal/hex/octal IPs, IPv4-mapped/NAT64/6to4/Teredo IPv6 forms, and embedded URLs. The async path (HTTP gateway, `check-call`) resolves every hostname and fails closed when a name cannot be resolved or too many hostnames are presented; the synchronous library path cannot resolve DNS. Resolution is separate from the eventual fetch, so DNS-rebinding between check and use (TOCTOU) still needs enforcement in the fetching tool itself. FairShield's own upstream MCP and semantic-check fetches refuse redirects; the MCP upstream timeout is `gateway.upstreamTimeoutMs` (default 10s).
+- **Path scope:** Traversal segments (`../`, `..\\`, UNC, null bytes) are blocked in every non-content string at any depth, including unlisted key names; absolute-path and symlink-escape checks apply to path-named keys and `file://` values. Content-shaped keys (`content`, `body`, `text`, `code`, `sql`, ...) are exempt so file contents mentioning `..` are not denied.
+- **Audit head record:** Tail truncation and a missing head record are detected against `.fairshield/audit.jsonl.head.json`; set `FAIRSHIELD_AUDIT_KEY` to switch the chain and head to HMAC-SHA-256. An attacker who can rewrite both files (and holds the key, if set) can still forge history—ship audit logs to append-only storage for strong guarantees.
 
 ## License
 

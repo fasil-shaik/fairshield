@@ -17,11 +17,11 @@ Please include: affected version or commit, steps to reproduce, the impact you t
 
 **Identity binding.** `fairshield guard` binds every request to the bearer token in `Authorization: Bearer <token>`, compared against stored SHA-256 hashes with `timingSafeEqual`. A caller-supplied `agentId` in the request body is ignored. Tokens are never stored in plaintext.
 
-**Authorization.** Agents have a role. `admin` may read the whole audit log and open the dashboard; `agent` (the default) may read only its own audit entries. The dashboard is gated behind an admin sign-in that sets an `HttpOnly`, `SameSite=Strict` session cookie.
+**Authorization.** Agents have a role. `admin` may read the whole audit log and open the dashboard; `agent` (the default) may read only its own audit entries. The dashboard is gated behind an admin sign-in that sets an `HttpOnly`, `SameSite=Strict` session cookie (1 hour, at most 100 live sessions). That cookie authenticates only `GET /dashboard` and admin `GET /api/audit`; `/v1/evaluate` and `/mcp` always require a bearer <redacted>. `POST /dashboard/logout` revokes the session.
 
-**Audit log.** Every verdict is appended to a JSONL log, hash-chained with SHA-256 (HMAC-SHA-256 when `FAIRSHIELD_AUDIT_KEY` is set), and paired with a head anchor file recording the log id, entry count and tail hash. `fairshield verify-audit` fails on:
+**Audit log.** Every verdict is appended to a JSONL log, hash-chained with SHA-256 (HMAC-SHA-256 when `FAIRSHIELD_AUDIT_KEY` is set), and paired with a head anchor file recording the sequence number, entry count and tail hash (HMAC-protected when a key is set). `fairshield verify-audit` fails on:
 
-- an edited, reordered or injected line (hash or `prevHash` mismatch, sequence gap, foreign log id)
+- an edited, reordered or injected line (hash or `prevHash` mismatch, sequence gap)
 - truncation (the log no longer matches the anchor's entry count or tail hash)
 - a missing log, or a missing anchor
 
@@ -29,7 +29,11 @@ What it does not do: an attacker with write access to **both** the log and the a
 
 **Unauthenticated traffic** is logged, but capped at 20 entries per client address and 200 per minute in total, after which entries are dropped and counted. A caller cannot use 401s to grow the log without bound.
 
-**Rate limits are per process and in memory.** A restart resets them and two processes do not share a budget; a shared store is a known limitation and out of scope for now. Denied calls do not consume quota.
+**Rate limits are per process, persisted to disk.** Sliding-window state lives in `rate-limit-state.json` beside the audit log, so quotas survive a restart; two gateway processes still do not share a budget, and a shared store is a known limitation. Denied calls — deterministic or semantic — do not consume quota.
+
+**SSRF checks fail closed.** The async path resolves every hostname in a call; a name that cannot be resolved, resolves to no addresses, or pushes the call past the hostname cap is blocked rather than waved through. Resolution and the eventual fetch are separate, so DNS-rebinding between check and use remains possible inside the fetching tool. FairShield's own upstream MCP and semantic-check fetches refuse redirects.
+
+**Every MCP method is guarded.** The `/mcp` proxy and the stdio wrapper evaluate, charge and audit all JSON-RPC methods, not just `tools/call`, and forward redacted arguments.
 
 ## What FairShield is not
 
