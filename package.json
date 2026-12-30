@@ -2,6 +2,17 @@
   "name": "fairshield",
   "version": "0.1.0",
   "description": "Open-source, tech-agnostic security scanner, org reporter, and AI agent fair-usage & anti-exploitation gateway.",
+  "keywords": [
+    "security",
+    "sast",
+    "scanner",
+    "sarif",
+    "ai-agents",
+    "mcp",
+    "llm-security",
+    "fair-usage",
+    "policy"
+  ],
   "license": "MIT",
   "type": "module",
   "bin": {
@@ -23,5 +34,22 @@
     "@types/node": "^24.0.0",
     "typescript": "^5.8.0",
     "vitest": "^3.1.0"
-  }
+  },
+  "author": "Fasil Shaik <fasi.knl@gmail.com>",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fasil-shaik/fairshield.git"
+  },
+  "homepage": "https://github.com/fasil-shaik/fairshield#readme",
+  "bugs": {
+    "url": "https://github.com/fasil-shaik/fairshield/issues"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "SECURITY.md",
+    "action.yml",
+    "docs/DESIGN.md"
+  ]
 }

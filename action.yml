@@ -1,5 +1,5 @@
 name: 'FairShield Security Scan'
-description: 'Run FairShield tech-agnostic security scanner and emit SARIF 2.1.0 + HTML reports.'
+description: 'Run the FairShield tech-agnostic security scanner, emit SARIF 2.1.0 + HTML reports, and upload the SARIF to GitHub code scanning.'
 inputs:
   path:
     description: 'Directory to scan'
@@ -14,13 +14,27 @@ inputs:
     required: false
     default: 'fairshield-report.html'
   osv:
-    description: 'Enable live OSV dependency advisory lookups (true/false)'
+    description: 'Enable live OSV dependency advisory lookups (true/false). Makes a network call.'
     required: false
     default: 'false'
   adapters:
     description: 'Comma-separated external adapters (semgrep,trivy,gitleaks)'
     required: false
     default: ''
+  upload-sarif:
+    description: 'Upload the SARIF file to GitHub code scanning (needs security-events: write)'
+    required: false
+    default: 'true'
+outputs:
+  sarif-file:
+    description: 'Path of the SARIF report that was written'
+    value: ${{ steps.scan.outputs.sarif-file }}
+  html-file:
+    description: 'Path of the HTML report that was written'
+    value: ${{ steps.scan.outputs.html-file }}
+  exit-code:
+    description: 'Scan exit code: 0 clean, 1 findings at or above the failure threshold'
+    value: ${{ steps.scan.outputs.exit-code }}
 
 runs:
   using: 'composite'
@@ -28,10 +42,13 @@ runs:
     - uses: actions/setup-node@v4
       with:
         node-version: '24'
-    - shell: bash
+    - id: scan
+      shell: bash
       run: |
+        set -euo pipefail
         npm --prefix "${{ github.action_path }}" ci --ignore-scripts
         npm --prefix "${{ github.action_path }}" run build
+
         ARGS=("${{ inputs.path }}" --format sarif --output "${{ inputs.sarif-output }}")
         if [ "${{ inputs.osv }}" = "true" ]; then
           ARGS+=(--osv)
@@ -39,11 +56,27 @@ runs:
         if [ -n "${{ inputs.adapters }}" ]; then
           ARGS+=(--adapters "${{ inputs.adapters }}")
         fi
+
         set +e
         node "${{ github.action_path }}/dist/cli/index.js" scan "${ARGS[@]}"
         SCAN_EXIT=$?
         set -e
+
         if [ -f "${{ inputs.sarif-output }}" ]; then
-          node "${{ github.action_path }}/dist/cli/index.js" report --input "${{ inputs.sarif-output }}" --format html --output "${{ inputs.html-output }}"
+          node "${{ github.action_path }}/dist/cli/index.js" report \
+            --input "${{ inputs.sarif-output }}" \
+            --format html \
+            --output "${{ inputs.html-output }}"
         fi
+
+        echo "sarif-file=${{ inputs.sarif-output }}" >> "$GITHUB_OUTPUT"
+        echo "html-file=${{ inputs.html-output }}" >> "$GITHUB_OUTPUT"
+        echo "exit-code=$SCAN_EXIT" >> "$GITHUB_OUTPUT"
         exit $SCAN_EXIT
+    - name: Upload SARIF to code scanning
+      if: always() && inputs.upload-sarif == 'true'
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ inputs.sarif-output }}
+        category: fairshield
+      continue-on-error: true
