@@ -1,5 +1,4 @@
 import { spawn } from 'node:child_process';
-import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import type { FairShieldGuard } from './guard.js';
 
@@ -10,6 +9,51 @@ export interface McpStdioStreams {
   readonly serverOut: Readable;
 }
 
+export interface McpStdioOptions {
+  /** Hard cap on one JSON-RPC line, in bytes. Oversized lines are dropped with an error. */
+  readonly maxLineBytes?: number;
+}
+
+/**
+ * Reads newline-delimited text from a stream with a hard cap on line length, so
+ * a hostile peer cannot grow the buffer without bound.
+ */
+export function attachLineReader(
+  stream: Readable,
+  maxBytes: number,
+  onLine: (line: string) => void,
+  onOverflow: (bytes: number) => void,
+): void {
+  let buffer = '';
+  let discardingOversizedLine = false;
+  stream.setEncoding('utf8');
+  stream.on('data', (chunk: string) => {
+    buffer += chunk;
+    let newlineIndex = buffer.indexOf('\n');
+    while (newlineIndex >= 0) {
+      const line = buffer.slice(0, newlineIndex);
+      buffer = buffer.slice(newlineIndex + 1);
+      if (discardingOversizedLine) {
+        discardingOversizedLine = false;
+      } else if (line.length > maxBytes) {
+        onOverflow(line.length);
+      } else if (line.trim()) {
+        onLine(line);
+      }
+      newlineIndex = buffer.indexOf('\n');
+    }
+    if (buffer.length > maxBytes) {
+      onOverflow(buffer.length);
+      buffer = '';
+      discardingOversizedLine = true;
+    }
+  });
+}
+
+function writeLine(stream: Writable, payload: unknown): void {
+  stream.write(JSON.stringify(payload) + '\n');
+}
+
 /**
  * Attaches FairShield request/response policy enforcement to an MCP JSON-RPC 2.0 stdio stream pair.
  */
@@ -17,39 +61,44 @@ export function attachMcpStdioProxy(
   guard: FairShieldGuard,
   agentId: string,
   streams: McpStdioStreams,
+  options: McpStdioOptions = {},
 ): void {
-  const inRl = createInterface({ input: streams.clientIn, crlfDelay: Infinity });
-  inRl.on('line', (line) => {
-    if (!line.trim()) return;
-    let rpc: Record<string, unknown>;
-    try {
-      rpc = JSON.parse(line) as Record<string, unknown>;
-    } catch {
-      streams.clientOut.write(
-        JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }) + '\n',
-      );
-      return;
-    }
+  const maxLineBytes = options.maxLineBytes ?? 1_048_576;
 
-    const method = String(rpc['method'] ?? '');
-    const rpcId = rpc['id'] ?? null;
-    const params = (rpc['params'] && typeof rpc['params'] === 'object' ? rpc['params'] : {}) as Record<
-      string,
-      unknown
-    >;
+  attachLineReader(
+    streams.clientIn,
+    maxLineBytes,
+    (line) => {
+      let rpc: Record<string, unknown>;
+      try {
+        rpc = JSON.parse(line) as Record<string, unknown>;
+      } catch {
+        writeLine(streams.clientOut, {
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32700, message: 'Parse error' },
+        });
+        return;
+      }
 
-    if (method === 'tools/call' || method === 'resources/read') {
-      const tool = method === 'tools/call' ? String(params['name'] ?? 'mcp_tool') : 'resources/read';
-      const args = (
-        method === 'tools/call'
-          ? (params['arguments'] ?? {})
-          : { uri: params['uri'] ?? '' }
-      ) as Record<string, unknown>;
+      const method = String(rpc['method'] ?? '');
+      const rpcId = rpc['id'] ?? null;
+      const params = (rpc['params'] && typeof rpc['params'] === 'object' ? rpc['params'] : {}) as Record<
+        string,
+        unknown
+      >;
 
-      const verdict = guard.evaluateRequest({ agentId, tool, args });
-      if (!verdict.allowed) {
-        streams.clientOut.write(
-          JSON.stringify({
+      if (method === 'tools/call' || method === 'resources/read') {
+        const tool = method === 'tools/call' ? String(params['name'] ?? 'mcp_tool') : 'resources/read';
+        const args = (
+          method === 'tools/call' ? (params['arguments'] ?? {}) : { uri: params['uri'] ?? '' }
+        ) as Record<string, unknown>;
+
+        // The stdio proxy runs in-process, so the synchronous detector set is
+        // used here: no DNS resolution for SSRF hostnames.
+        const verdict = guard.evaluateRequest({ agentId, tool, args });
+        if (!verdict.allowed) {
+          writeLine(streams.clientOut, {
             jsonrpc: '2.0',
             id: rpcId,
             error: {
@@ -57,62 +106,82 @@ export function attachMcpStdioProxy(
               message: `FairShield blocked ${method}: ${verdict.reasons.join('; ')}`,
               data: verdict,
             },
-          }) + '\n',
-        );
-        return;
+          });
+          return;
+        }
+
+        if (verdict.redactedPayload && method === 'tools/call') {
+          const forwarded = {
+            ...rpc,
+            params: { ...params, arguments: verdict.redactedPayload },
+          };
+          writeLine(streams.serverIn, forwarded);
+          return;
+        }
       }
 
-      if (verdict.redactedPayload && method === 'tools/call') {
-        const forwarded = {
-          ...rpc,
-          params: { ...params, arguments: verdict.redactedPayload },
-        };
-        streams.serverIn.write(JSON.stringify(forwarded) + '\n');
-        return;
-      }
-    }
-
-    streams.serverIn.write(JSON.stringify(rpc) + '\n');
-  });
-
-  const outRl = createInterface({ input: streams.serverOut, crlfDelay: Infinity });
-  outRl.on('line', (line) => {
-    if (!line.trim()) return;
-    let rpc: Record<string, unknown>;
-    try {
-      rpc = JSON.parse(line) as Record<string, unknown>;
-    } catch {
-      streams.clientOut.write(line + '\n');
-      return;
-    }
-
-    if (rpc['result'] !== undefined) {
-      const check = guard.evaluateResponse({
-        agentId,
-        tool: 'mcp_stdio_response',
-        response: rpc['result'],
+      writeLine(streams.serverIn, rpc);
+    },
+    (bytes) => {
+      writeLine(streams.clientOut, {
+        jsonrpc: '2.0',
+        id: null,
+        error: {
+          code: -32600,
+          message: `FairShield dropped a JSON-RPC line of ${bytes} bytes: over the ${maxLineBytes}-byte cap`,
+        },
       });
-      if (!check.allowed) {
-        streams.clientOut.write(
-          JSON.stringify({
+    },
+  );
+
+  attachLineReader(
+    streams.serverOut,
+    maxLineBytes,
+    (line) => {
+      let rpc: Record<string, unknown>;
+      try {
+        rpc = JSON.parse(line) as Record<string, unknown>;
+      } catch {
+        streams.clientOut.write(line + '\n');
+        return;
+      }
+
+      if (rpc['result'] !== undefined) {
+        const check = guard.evaluateResponse({
+          agentId,
+          tool: 'mcp_stdio_response',
+          response: rpc['result'],
+        });
+        if (!check.allowed) {
+          writeLine(streams.clientOut, {
             jsonrpc: '2.0',
             id: rpc['id'] ?? null,
             error: {
               code: -32003,
               message: `FairShield blocked upstream response: ${check.reasons.join('; ')}`,
             },
-          }) + '\n',
-        );
-        return;
+          });
+          return;
+        }
+        if (check.redactedPayload !== undefined) {
+          writeLine(streams.clientOut, { ...rpc, result: check.redactedPayload });
+          return;
+        }
       }
-      if (check.redactedPayload !== undefined) {
-        streams.clientOut.write(JSON.stringify({ ...rpc, result: check.redactedPayload }) + '\n');
-        return;
-      }
-    }
 
-    streams.clientOut.write(JSON.stringify(rpc) + '\n');
-  });
+      writeLine(streams.clientOut, rpc);
+    },
+    (bytes) => {
+      writeLine(streams.clientOut, {
+        jsonrpc: '2.0',
+        id: null,
+        error: {
+          code: -32600,
+          message: `FairShield dropped an upstream JSON-RPC line of ${bytes} bytes: over the ${maxLineBytes}-byte cap`,
+        },
+      });
+    },
+  );
 }
 
 /**
@@ -123,13 +192,19 @@ export function startMcpStdioWrapper(
   agentId: string,
   command: string,
   args: readonly string[],
+  options: McpStdioOptions = {},
 ) {
   const child = spawn(command, [...args], { stdio: ['pipe', 'pipe', 'inherit'] });
-  attachMcpStdioProxy(guard, agentId, {
-    clientIn: process.stdin,
-    clientOut: process.stdout,
-    serverIn: child.stdin,
-    serverOut: child.stdout,
-  });
+  attachMcpStdioProxy(
+    guard,
+    agentId,
+    {
+      clientIn: process.stdin,
+      clientOut: process.stdout,
+      serverIn: child.stdin,
+      serverOut: child.stdout,
+    },
+    options,
+  );
   return child;
 }
