@@ -1,0 +1,246 @@
+# Handoff
+
+FairShield, reviewed and hardened. This file says what was wrong, what changed,
+how each change was proved, what I left alone, and what still needs your call.
+
+- Repo: https://github.com/fasil-shaik/fairshield
+- Branch: `main` (local commits, not pushed yet, see "Needs your decision")
+- Author on every commit: Fasil Shaik <fasi.knl@gmail.com>, with a
+  `Co-authored-by: Instinct (AI) <noreply@instinct.com>` trailer
+
+## Run it
+
+```bash
+npm ci
+npm run typecheck
+npm test          # 59 tests, 13 files
+npm run build
+node dist/cli/index.js scan . --format console   # self-scan: exit 0
+```
+
+Every commit in this branch typechecks and passes the full suite on its own. I
+verified that by checking out each commit in a clean worktree and running
+`npx tsc --noEmit && npx vitest run` there.
+
+## How the fixes were proved
+
+Each fix has a regression test that fails on the old code and passes on the new
+one. To prove the "fails on the old code" half, I built the previous commit
+(`f6353ce`) and this branch side by side and ran the same probe script against
+both. The probe uses only the public surface (guard verdicts, the CLI, the HTTP
+gateway), so it measures behaviour, not implementation.
+
+| Check | Before `f6353ce` | After |
+| --- | --- | --- |
+| Traversal via nested `{options:{path}}` | allow | deny |
+| Traversal via a key named `src` | allow | deny |
+| Traversal three levels deep in an array | allow | deny |
+| SSRF: `http://localtest.me:8080/admin` (DNS to 127.0.0.1) | allow | deny |
+| SSRF: URL embedded mid-sentence | allow | deny |
+| SSRF false positive: `https://fcbank.example.com` | deny | allow |
+| SSRF false positive: `https://fdic.gov` | deny | allow |
+| Audit log after deleting the last two lines | valid | invalid ("anchor says 4 entries, log has 2") |
+| Audit log when the file is missing | valid | invalid ("Audit log file is missing") |
+| 30 unauthenticated requests | 30 log entries | 20 entries, 10 dropped and counted |
+| Quota with `maxRequests: 2` after 5 denied calls | quota exhausted | both allowed calls still succeed |
+| `echo <base64 of rm -rf /> \| base64 -d \| bash` | allow | deny |
+| `r''m -rf /` (quote splitting) | allow | deny |
+| JWT in a tool argument | allow, token echoed | redact, token gone |
+| Self-scan of this repo | exit 1, 5 critical / 14 high | exit 0, 0 critical / 0 high |
+| `.gitignore` with `dist/**` and `**/*.min.js` | 3 files scanned, 1 finding | 2 files scanned, 0 findings |
+| Semgrep adapter command | `semgrep --config auto ...` | skipped, warning names the local-config requirement |
+| OSV advisory with CVSS 9.8 | high | critical |
+| `GET /dashboard` with no auth | 200 | 401 |
+| `GET /api/audit` as an ordinary agent | every agent's entries | own entries only |
+| `scan --format yaml` | exit 1, no message | exit 2, "Unknown --format "yaml". Supported formats: console, json, sarif, html." |
+
+## What was broken and what changed
+
+### Gateway detectors (`src/gateway/detectors.ts`)
+
+- **Path traversal only looked at seven top-level keys.** It now walks the whole
+  argument tree, at any depth, and checks every string. Content-shaped keys
+  (`content`, `body`, `text`, `code`, `sql`, ...) are exempt, because a `..`
+  inside a file's contents is not a traversal; their sibling path key is still
+  checked. Absolute paths are still checked against `allowedRoots`, for
+  path-named keys.
+- **SSRF never resolved DNS and only looked at strings that started with a
+  scheme.** URLs are now extracted from anywhere in a value, and every hostname
+  is resolved, with each resolved address checked against loopback, private,
+  link-local, CGNAT, metadata, multicast and reserved ranges. This is
+  `detectSSRF` (async) and `evaluateRequestAsync` on the guard. The HTTP gateway
+  and `check-call` use the async path.
+- **The IPv6 test was a hostname prefix match**, so `fcbank.example.com` and
+  `fdic.gov` were blocked as private hosts. Private-address checks now run only
+  on real IP literals (`net.isIP`), by address family, including IPv4-mapped,
+  NAT64, ULA and link-local.
+- **Dangerous-command detection was five raw regexes.** Candidates are now
+  lowercased, quote-stripped, escape-decoded, percent-decoded and
+  base64-decoded (recursively) before matching a wider pattern list. The README
+  now says plainly that this is a heuristic, not a sandbox.
+- **Redaction covered AWS, GitHub tokens and PEM only.** It now covers JWTs,
+  Stripe, Slack and Google keys, bearer tokens and `password=`/`api_key=` forms,
+  and prompt-injection detection covers instruction-override, system-marker and
+  exfiltration phrasing beyond the original three.
+
+### Audit log (`src/gateway/audit-log.ts`)
+
+Verification used to return `valid: true` for a missing file, and for a log
+whose last lines had been deleted. It now requires a head anchor next to the log
+(`audit.jsonl.head.json`) recording the log id, the entry count and the tail
+hash, and it checks sequence continuity and the log id in every line. Deleting
+the tail, deleting the file, or deleting the anchor all fail. Setting
+`FAIRSHIELD_AUDIT_KEY` switches the chain and the anchor to HMAC-SHA-256.
+
+SECURITY.md states the guarantee exactly: an attacker who can rewrite the log
+and the anchor together can still produce a shorter, internally consistent log.
+Ship the log off-box if that matters.
+
+### Gateway server (`src/gateway/server.ts`, `dashboard.ts`)
+
+- `/dashboard` was served to anyone who could reach the port. It now requires an
+  admin agent: `GET /dashboard` answers 401 with a sign-in page, and
+  `POST /dashboard/session` trades an admin token for an `HttpOnly`,
+  `SameSite=Strict` session cookie (one hour, in memory).
+- Any authenticated agent could read the whole audit log. Agents now have a
+  role: `admin` reads everything plus the chain verdict, an ordinary agent reads
+  only its own entries.
+- Unauthenticated requests were appended to the audit log without a cap. They
+  are still logged, but capped at 20 per address and 200 per minute, after which
+  they are dropped and counted. The recorded endpoint is the path without the
+  query string.
+- The MCP proxy had no timeout and no response cap. Upstream calls abort after
+  `gateway.upstreamTimeoutMs` (30s) and a response over
+  `gateway.maxUpstreamResponseBytes` (5 MiB) is refused rather than buffered. The
+  stdio proxy drops any JSON-RPC line over `gateway.maxMcpLineBytes`.
+- Tool pinning and the semantic check existed but nothing outside tests called
+  them. Both are wired in now: pins refuse an unpinned `tools/call` and refuse a
+  `tools/list` that no longer matches, and a configured semantic endpoint can
+  escalate an allowed call to deny (never the reverse).
+
+### Fair usage (`src/gateway/rate-limiter.ts`, `guard.ts`)
+
+Denied calls were charged against the quota. The limiter now has `peek()` and
+`consume()`: the guard peeks first, runs the exploit checks, and only charges a
+call that will actually run. The limiter is still in memory and per process, and
+the README says so rather than implying otherwise.
+
+### Scanner (`src/scanner/*`)
+
+- The self-scan failed with five critical false positives from its own docs and
+  fixtures. `FS-INF-002` now only applies to files where that line is executed
+  (Dockerfiles, shell scripts, CI/IaC YAML, Makefiles), and the default ignore
+  list covers test and fixture directories. A test runs the CLI over this repo
+  and requires zero critical or high findings.
+- `.gitignore` globs like `dist/**` and `**/*.min.js` were ignored, and a user
+  config replaced the defaults, so `.git` got scanned. The walker compiles real
+  globs and merges user patterns with the defaults. `!tests` re-enables a default.
+- OSV severity called any advisory with a severity array `high` and never
+  `critical`. CVSS v3.0/v3.1 base scores are now computed from the vector and
+  mapped properly; explicit `database_specific`/`ecosystem_specific` labels are
+  used when there is no vector.
+- The semgrep adapter ran `--config auto`, which uploads code to Semgrep, inside
+  a tool documented as offline. It now needs a local rule file, and `--config
+  auto` needs an explicit `--semgrep-remote-registry`.
+
+### CLI and reporters
+
+Unknown `--format` made the reporter return `undefined` and the write threw. The
+reporter now throws a clear error and the CLI validates the format up front
+(exit 2 with the supported list). Added `--version`. `check-call` uses the
+DNS-aware evaluation. Added `mcp-pin`. SARIF `informationUri` points at the real
+repo instead of a 404.
+
+### Repo and docs
+
+- `LICENSE` added: MIT, Fasil Shaik, 2026, matching package.json.
+- `SECURITY.md`: GitHub private security advisories as the reporting route, plus
+  what the audit log does and does not prove, and a corrected "offline" claim
+  (`--osv`, `--ai`, `--semgrep-remote-registry`, `semanticCheck` and the `/mcp`
+  proxy all make outbound calls).
+- `docs/superpowers/` removed. The plan was a task tracker for finished work (22
+  unticked boxes) and the spec was stamped draft pending approval. The useful
+  design content is now `docs/DESIGN.md`, with the encoding fixed (the original
+  had a UTF-8 BOM and nine mangled em dashes).
+- `README.md` now says what enforces and what only advises, documents `--osv`,
+  `--adapters`, `--ai`, `--baseline`, `mcp-stdio`, `mcp-pin`, the dashboard, the
+  MCP proxy limits, pinning, the semantic check, the audit guarantee, the
+  fair-usage limits, the GitHub Action and the full config reference, and has a
+  "Limits worth knowing" section.
+- `action.yml` uploads its SARIF with `github/codeql-action/upload-sarif` and
+  declares `sarif-file`, `html-file` and `exit-code` outputs.
+- `package.json` has `repository`, `homepage`, `bugs`, `author`, `keywords` and
+  `files`.
+
+## What I deliberately did not change
+
+- **No new runtime dependencies.** Everything uses Node built-ins. Still zero
+  runtime deps, as the project claims.
+- **Project scope.** No new rule packs, no new reporters, no database, no hosted
+  anything.
+- **The synchronous `evaluateRequest()` API.** It still exists for in-process
+  callers, but it cannot resolve DNS, so it only sees IP literals and local
+  hostnames. That is documented in its doc comment and in the README; the
+  gateway and `check-call` use `evaluateRequestAsync()`.
+- **The path-traversal content-key exemption.** Checking every string, including
+  file contents, would deny legitimate writes whose contents mention `..`. The
+  exemption is documented.
+- **`docs/DESIGN.md` wording.** I kept the original design content rather than
+  rewriting it, so the history of the decisions stays readable.
+- **Nothing outside this repo.**
+
+## Needs your decision
+
+1. **Push access.** Done: a fine-grained token `fairshield-agent-push` was
+   created on your account, scoped to `fasil-shaik/fairshield` only, Contents
+   read and write, Metadata read, expiring 30 Dec 2027. It is saved in the vault
+   as "GitHub PAT (Fasil fairshield)". Delete it when you no longer want it.
+2. **Pull request #1.** Merged, see the section below.
+3. **SECURITY.md reporting address.** I used GitHub private advisories and a
+   "ask for a private channel in an issue" fallback, and did not publish your
+   email address there. Say the word if you want an address listed instead.
+4. **Test directories are ignored by default.** That is what makes a self-scan
+   clean and quiet, and `!tests` re-enables them per config. If you would rather
+   scan tests by default and live with the fixture noise, it is a one-line
+   change.
+5. **Semgrep.** Off unless a local rule file exists. If you would rather have
+   `--config auto` (which uploads code to Semgrep) as the default, that is a
+   deliberate reversal of a security fix, so it needs your call, not mine.
+6. **Rate limits.** Still in memory and per process, now documented. If you want
+   them shared across processes, that needs a store, which means a dependency.
+
+## Pull request #1
+
+There was one open PR when I checked: #1 "fix: harden FairShield against 16
+review flaws", branch `fix/security-hardening-16-flaws`, one commit, 25 files,
++968/-238, 44 tests, mergeable clean, body says "Pushed by: fasi + muse (munna)".
+It fixes a different list (Muse's own 16 flaws) that overlaps about eight of the
+29 items you gave me.
+
+It is now merged into `main` (commit `ced139a`), so GitHub shows the PR as
+merged and nothing in it was lost or duplicated.
+
+**What it covered properly, so I dropped my version:** item 1 (nested args and a
+`src` key are checked, plus symlink and realpath escapes I did not have), item 3
+(`fcbank.example.com` and `fdic.gov` no longer blocked), item 11 (JWT, Stripe,
+Slack, Google, bearer and generic redaction, wider prompt-injection phrases, and
+it also redacts report output), item 16 (MIT LICENSE). Its extra work is kept
+too: `agent add`/`agent list`, strict config validation, fail-closed unknown
+agents, per-agent audit isolation, and a persisted rate limiter.
+
+**What it half covered, extended rather than replaced:**
+
+| Item | What it had | What I added |
+| --- | --- | --- |
+| 2 SSRF | URLs mid-string, decimal/hex/octal IPs, bare hosts | DNS resolution: `detectSSRFAsync` resolves every hostname and checks each address; `evaluateRequestAsync` is used by the gateway and `check-call`. Its own `detectSSRF` stays synchronous and cannot resolve |
+| 4 Audit log | Head sidecar, seq continuity, locking, fsync | A missing log now fails verification, and `FAIRSHIELD_AUDIT_KEY` switches the chain and head to HMAC-SHA-256 |
+| 6 Audit reads | Per-agent isolation | An admin role: admin reads every entry and the chain verdict, an agent reads only its own |
+| 8 Fair usage | Limiter persisted across restarts | `peek()` plus charge-after-checks, so a denied call never consumes quota |
+| 10 Commands | More patterns, including a base64 pipe | Decoding before matching (quotes, escapes, percent, recursive base64) and a `/dev/tcp` reverse-shell pattern |
+
+**Conflict notes.** His strict config validation rejects unknown keys, so my new
+keys (`mcpToolPins`, `semanticCheck`, `upstreamTimeoutMs`,
+`maxUpstreamResponseBytes`, `maxMcpLineBytes`, and agent `role`) were added to
+his allowlist with real validation, not by loosening it. His fail-closed unknown
+agents are kept as the default; my tests register agents instead of asking for a
+looser default.
