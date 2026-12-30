@@ -8,14 +8,14 @@ import { SECRETS_RULES } from './rules/secrets.js';
 export type GitLogExecFn = (targetDir: string, maxCommits: number) => string;
 
 const defaultGitLog: GitLogExecFn = (targetDir, maxCommits) =>
-  execFileSync('git', ['log', '-p', '-n', String(maxCommits), '--no-color'], {
+  execFileSync('git', ['log', '--all', '-p', '-n', String(maxCommits), '--no-color'], {
     cwd: targetDir,
     encoding: 'utf8',
     maxBuffer: 50 * 1024 * 1024,
   });
 
 /**
- * Scans recent git commit diffs for leaked secrets (even if later deleted from HEAD).
+ * Scans commit diffs and commit messages across all branches for leaked secrets.
  */
 export function scanGitHistory(
   targetDir: string,
@@ -34,21 +34,34 @@ export function scanGitHistory(
   const findings: Finding[] = [];
   const seen = new Set<string>();
   let currentCommit = 'HEAD';
-  let currentFile = 'git-history';
+  let currentFile = 'commit-message';
+  let inDiff = false;
 
   for (const line of diff.split(/\r?\n/)) {
     if (line.startsWith('commit ')) {
       currentCommit = line.slice(7, 15).trim();
+      currentFile = 'commit-message';
+      inDiff = false;
+      continue;
+    }
+    if (line.startsWith('diff --git ')) {
+      inDiff = true;
       continue;
     }
     if (line.startsWith('+++ b/')) {
       currentFile = line.slice(6).trim();
       continue;
     }
-    if (!line.startsWith('+') || line.startsWith('+++')) continue;
-    if (isTestPath(currentFile)) continue;
 
-    const content = line.slice(1);
+    let content = '';
+    if (!inDiff && line.startsWith('    ')) {
+      content = line.trim();
+    } else if (inDiff && line.startsWith('+') && !line.startsWith('+++')) {
+      if (isTestPath(currentFile)) continue;
+      content = line.slice(1);
+    } else {
+      continue;
+    }
 
     for (const rule of SECRETS_RULES) {
       rule.pattern.lastIndex = 0;
@@ -63,7 +76,7 @@ export function scanGitHistory(
           pack: 'secrets',
           severity: rule.severity,
           title: `${rule.title} (git history ${currentCommit})`,
-          message: `Secret found in commit ${currentCommit} for ${currentFile}.`,
+          message: `Secret found in commit ${currentCommit} (${currentFile}).`,
           file: currentFile,
           line: 1,
           snippet: String(redacted),

@@ -45,7 +45,10 @@ export class FairShieldGuard {
   private authFailureWindowCount = 0;
   private authFailuresDropped = 0;
   private readonly auditLog: HashChainedAuditLog;
-  private readonly pendingApprovals = new Map<string, { bindingHash: string; expiresAtMs: number; agentId: string; tool: string }>();
+  private readonly pendingApprovals = new Map<
+    string,
+    { bindingHash: string; expiresAtMs: number; agentId: string; tool: string; args: unknown }
+  >();
   private readonly approvedIds = new Map<string, { bindingHash: string; expiresAtMs: number }>();
 
   constructor(
@@ -200,8 +203,19 @@ export class FairShieldGuard {
     const approvalTools = agentPolicy?.requireApprovalTools ?? gw.requireApprovalTools ?? [];
     if (approvalTools.includes(req.tool)) {
       const now = Date.now();
+      const canonicalize = (v: unknown): unknown => {
+        if (Array.isArray(v)) return v.map(canonicalize);
+        if (v && typeof v === 'object') {
+          const out: Record<string, unknown> = {};
+          for (const k of Object.keys(v as Record<string, unknown>).sort()) {
+            out[k] = canonicalize((v as Record<string, unknown>)[k]);
+          }
+          return out;
+        }
+        return v;
+      };
       const bindingHash = createHash('sha256')
-        .update(JSON.stringify({ agentId: req.agentId, tool: req.tool, args: req.args }))
+        .update(JSON.stringify({ agentId: req.agentId, tool: req.tool, args: canonicalize(req.args) }))
         .digest('hex');
       const approved = req.approvalId ? this.approvedIds.get(req.approvalId) : undefined;
       if (approved && approved.bindingHash === bindingHash && approved.expiresAtMs > now) {
@@ -212,11 +226,21 @@ export class FairShieldGuard {
         }
         const ttlMs = (gw as { approvalTtlMs?: number }).approvalTtlMs ?? 300_000;
         const approvalId = randomUUID();
+        for (const [k, v] of this.pendingApprovals.entries()) {
+          if (v.expiresAtMs <= now) this.pendingApprovals.delete(k);
+        }
+        while (this.pendingApprovals.size >= 1000) {
+          const oldest = this.pendingApprovals.keys().next().value;
+          if (!oldest) break;
+          this.pendingApprovals.delete(oldest);
+        }
+        const redactedArgs = redactSecretsInPayload(req.args).redacted;
         this.pendingApprovals.set(approvalId, {
           bindingHash,
           expiresAtMs: now + ttlMs,
           agentId: req.agentId,
           tool: req.tool,
+          args: redactedArgs,
         });
         return finish({
           decision: 'require_approval',
@@ -448,14 +472,20 @@ export class FairShieldGuard {
     return this.authFailuresDropped;
   }
 
-  listPendingApprovals(): Array<{ approvalId: string; agentId: string; tool: string; expiresAt: string }> {
+  listPendingApprovals(): Array<{ approvalId: string; agentId: string; tool: string; args: unknown; expiresAt: string }> {
     const now = Date.now();
-    const out: Array<{ approvalId: string; agentId: string; tool: string; expiresAt: string }> = [];
+    const out: Array<{ approvalId: string; agentId: string; tool: string; args: unknown; expiresAt: string }> = [];
     for (const [id, entry] of this.pendingApprovals.entries()) {
       if (entry.expiresAtMs <= now) {
         this.pendingApprovals.delete(id);
       } else {
-        out.push({ approvalId: id, agentId: entry.agentId, tool: entry.tool, expiresAt: new Date(entry.expiresAtMs).toISOString() });
+        out.push({
+          approvalId: id,
+          agentId: entry.agentId,
+          tool: entry.tool,
+          args: entry.args,
+          expiresAt: new Date(entry.expiresAtMs).toISOString(),
+        });
       }
     }
     return out;

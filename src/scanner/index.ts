@@ -3,7 +3,7 @@ import { createDefaultConfig } from '../core/config.js';
 import type { FairShieldConfig, Finding, ScanResult, Severity } from '../core/types.js';
 import { scanAiMcpFile } from './rules/ai-mcp.js';
 import { CODE_INJECTION_RULES } from './rules/code-injection.js';
-import { INFRA_REGEX_RULES, scanPackageJson } from './rules/infra-manifests.js';
+import { INFRA_REGEX_RULES, scanPackageJson, scanTerraformFile } from './rules/infra-manifests.js';
 import { SECRETS_RULES } from './rules/secrets.js';
 import { runRegexRules, type RuleAdapter } from './rules/types.js';
 import { walkFiles } from './walker.js';
@@ -50,6 +50,7 @@ export async function scanPath(targetDir: string, options: ScanOptions = {}): Pr
     if (enabled.has('infra-manifests')) {
       findings.push(...runRegexRules(file, INFRA_REGEX_RULES));
       findings.push(...scanPackageJson(file));
+      findings.push(...scanTerraformFile(file));
     }
     if (enabled.has('ai-mcp')) {
       findings.push(...scanAiMcpFile(file));

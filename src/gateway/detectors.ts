@@ -530,22 +530,40 @@ export function detectPromptInjectionInPayload(payload: unknown): { sanitized: u
 }
 
 /**
- * Detects potential data exfiltration: large encoded blobs (base64/hex >= 256 chars,
- * including multiline/whitespace-chunked) or sensitive credential markers paired with an outbound URL.
+ * Detects potential data exfiltration: large encoded blobs (including split across multiple args
+ * or whitespace-chunked) or sensitive credential markers paired with an outbound URL.
+ * Allows legitimate image data URIs / image upload payloads.
  */
 export function detectDataExfiltration(args: Record<string, unknown>): string | null {
   const strings = collectStrings(args);
   const hasOutboundUrl = strings.some((s) => /\bhttps?:\/\/[^\s"'`]+/i.test(s));
   if (!hasOutboundUrl) return null;
 
-  for (const s of strings) {
-    const compact = s.replace(/\s+/g, '');
-    if (/^[A-Za-z0-9+/]{256,}={0,2}$/.test(compact) || /[A-Za-z0-9+/]{512,}={0,2}/.test(compact) || /\b[0-9a-f]{256,}\b/i.test(compact)) {
-      return 'Potential data exfiltration blocked: large encoded payload sent with outbound URL';
-    }
+  const nonImageStrings = strings.filter(
+    (s) => !/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(s.trim()),
+  );
+  const mimeHint = strings.some((s) => /^image\/(?:png|jpeg|jpg|webp|gif)$/i.test(s.trim()));
+
+  for (const s of nonImageStrings) {
     if (/(?:\/etc\/shadow|~\/\.ssh\/id_rsa|BEGIN (?:RSA|OPENSSH|EC|PGP) PRIVATE KEY)/i.test(s)) {
       return 'Potential data exfiltration blocked: sensitive credential reference sent with outbound URL';
     }
+    const compact = s.replace(/\s+/g, '');
+    if (!mimeHint && (/^[A-Za-z0-9+/]{256,}={0,2}$/.test(compact) || /[A-Za-z0-9+/]{512,}={0,2}/.test(compact) || /\b[0-9a-f]{256,}\b/i.test(compact))) {
+      return 'Potential data exfiltration blocked: large encoded payload sent with outbound URL';
+    }
   }
+
+  // Also check aggregated non-URL strings in case a payload is split across multiple fields
+  if (!mimeHint) {
+    const joined = nonImageStrings
+      .filter((s) => !/^https?:\/\//i.test(s.trim()))
+      .map((s) => s.replace(/\s+/g, ''))
+      .join('');
+    if (/^[A-Za-z0-9+/]{256,}={0,2}$/.test(joined)) {
+      return 'Potential data exfiltration blocked: split encoded payload sent with outbound URL';
+    }
+  }
+
   return null;
 }

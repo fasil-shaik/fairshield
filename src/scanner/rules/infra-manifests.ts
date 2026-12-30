@@ -56,10 +56,8 @@ export const INFRA_REGEX_RULES: readonly RegexRuleSpec[] = [
   { ruleId: 'FS-INF-010', pack: 'infra-manifests', severity: 'medium', title: 'Unpinned base image (latest)', message: 'Base image uses the mutable latest tag or no tag.', pattern: /^\s*FROM\s+[a-z0-9._/-]+(?::latest)?\s*$/i, fileFilter: (p) => /(?:^|\/)Dockerfile(?:\.[^/]+)?$/i.test(p), cwe: 'CWE-1104', owasp: 'A06:2021', remediation: 'Pin base images by version tag and digest.' },
   { ruleId: 'FS-INF-011', pack: 'infra-manifests', severity: 'high', title: 'GitHub Actions write-all permissions', message: 'permissions: write-all grants excessive workflow token access.', pattern: /^\s*permissions\s*:\s*write-all\b/i, cwe: 'CWE-250', owasp: 'A05:2021', remediation: 'Grant least-privilege permissions per job.' },
   { ruleId: 'FS-INF-012', pack: 'infra-manifests', severity: 'medium', title: 'Unpinned GitHub Action reference', message: 'Action pinned to a branch (main/master) instead of a SHA/version.', pattern: /^\s*-?\s*uses\s*:\s*[\w.-]+\/[\w.-]+@(?:main|master)\b/i, cwe: 'CWE-829', owasp: 'A08:2021', remediation: 'Pin actions to a full commit SHA.' },
-  { ruleId: 'FS-IAC-001', pack: 'infra-manifests', severity: 'high', title: 'Terraform open CIDR ingress (0.0.0.0/0)', message: 'Security group or firewall rule allows unrestricted 0.0.0.0/0 access.', pattern: /cidr_blocks\s*=\s*\[[^\]]*["']0\.0\.0\.0\/0["']/, fileFilter: (p) => /\.tf$/i.test(p), cwe: 'CWE-284', owasp: 'A01:2021', remediation: 'Restrict cidr_blocks to specific trusted IP ranges.' },
   { ruleId: 'FS-IAC-002', pack: 'infra-manifests', severity: 'high', title: 'Terraform public S3 bucket ACL', message: 'S3 bucket ACL grants public-read or public-read-write access.', pattern: /\bacl\s*=\s*["']public-read(?:-write)?["']/i, fileFilter: (p) => /\.tf$/i.test(p), cwe: 'CWE-284', owasp: 'A01:2021', remediation: 'Set acl = "private" and enable aws_s3_bucket_public_access_block.' },
   { ruleId: 'FS-IAC-003', pack: 'infra-manifests', severity: 'medium', title: 'Terraform unencrypted storage resource', message: 'Storage encryption is explicitly disabled (encrypted = false).', pattern: /\b(?:encrypted|storage_encrypted)\s*=\s*false\b/i, fileFilter: (p) => /\.tf$/i.test(p), cwe: 'CWE-311', owasp: 'A02:2021', remediation: 'Set encrypted = true and use KMS-managed keys.' },
-  { ruleId: 'FS-IAC-004', pack: 'infra-manifests', severity: 'high', title: 'Terraform open IPv6 CIDR (::/0)', message: 'Firewall rule allows unrestricted IPv6 ::/0 access.', pattern: /ipv6_cidr_blocks\s*=\s*\[[^\]]*["']::\/0["']/, fileFilter: (p) => /\.tf$/i.test(p), cwe: 'CWE-284', owasp: 'A01:2021', remediation: 'Restrict ipv6_cidr_blocks to specific trusted IPv6 ranges.' },
   { ruleId: 'FS-IAC-005', pack: 'infra-manifests', severity: 'high', title: 'Helm/Kubernetes privilege escalation or host namespace', message: 'allowPrivilegeEscalation: true, hostPID: true, or hostIPC: true weakens pod isolation.', pattern: /^\s*(?:allowPrivilegeEscalation|hostPID|hostIPC)\s*:\s*true\b/i, fileFilter: (p) => /\.ya?ml$/i.test(p), cwe: 'CWE-250', owasp: 'A05:2021', remediation: 'Set allowPrivilegeEscalation: false and disable hostPID/hostIPC.' },
 ];
 
@@ -128,5 +126,49 @@ export function scanPackageJson(file: WalkedFile): Finding[] {
     }
   }
 
+  return findings;
+}
+
+/**
+ * Scans Terraform (.tf) files for multiline open ingress blocks (0.0.0.0/0 or ::/0),
+ * ignoring legitimate egress blocks.
+ */
+export function scanTerraformFile(file: WalkedFile): Finding[] {
+  if (!/\.tf$/i.test(file.relativePath)) return [];
+  const findings: Finding[] = [];
+  const ingressRx = /\bingress\s*\{[\s\S]*?\}/g;
+  let match: RegExpExecArray | null;
+  while ((match = ingressRx.exec(file.content)) !== null) {
+    const block = match[0];
+    const startLine = file.content.slice(0, match.index).split(/\r?\n/).length;
+    if (/cidr_blocks\s*=\s*\[[\s\S]*?["']0\.0\.0\.0\/0["']/i.test(block)) {
+      findings.push({
+        ruleId: 'FS-IAC-001',
+        pack: 'infra-manifests',
+        severity: 'high',
+        title: 'Terraform open CIDR ingress (0.0.0.0/0)',
+        message: 'Ingress block allows unrestricted 0.0.0.0/0 access.',
+        file: file.relativePath,
+        line: startLine,
+        cwe: 'CWE-284',
+        owasp: 'A01:2021',
+        remediation: 'Restrict cidr_blocks to specific trusted IP ranges.',
+      });
+    }
+    if (/ipv6_cidr_blocks\s*=\s*\[[\s\S]*?["']::\/0["']/i.test(block)) {
+      findings.push({
+        ruleId: 'FS-IAC-004',
+        pack: 'infra-manifests',
+        severity: 'high',
+        title: 'Terraform open IPv6 CIDR ingress (::/0)',
+        message: 'Ingress block allows unrestricted IPv6 ::/0 access.',
+        file: file.relativePath,
+        line: startLine,
+        cwe: 'CWE-284',
+        owasp: 'A01:2021',
+        remediation: 'Restrict ipv6_cidr_blocks to specific trusted IPv6 ranges.',
+      });
+    }
+  }
   return findings;
 }

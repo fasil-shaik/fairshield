@@ -48,31 +48,33 @@ describe('scanner/phase3 (SBOM, licenses, IaC, git history)', () => {
   it('detects Terraform IaC misconfigurations (0.0.0.0/0, public S3, unencrypted storage)', async () => {
     writeFileSync(
       join(dir, 'main.tf'),
-      [
-        'resource "aws_security_group" "open" { cidr_blocks = ["0.0.0.0/0"] }',
-        'resource "aws_s3_bucket" "pub" { acl = "public-read" }',
-        'resource "aws_ebs_volume" "raw" { encrypted = false }',
-      ].join('\n'),
+      'resource "aws_security_group" "sg" {\n  ingress {\n    cidr_blocks = [\n      "0.0.0.0/0"\n    ]\n    ipv6_cidr_blocks = [\n      "::/0"\n    ]\n  }\n  egress {\n    cidr_blocks = ["0.0.0.0/0"]\n  }\n}\n' +
+        'resource "aws_s3_bucket" "pub" { acl = "public-read" }\n' +
+        'resource "aws_ebs_volume" "raw" { encrypted = false }\n',
     );
 
     const res = await scanPath(dir);
-    const ids = new Set(res.findings.map((f) => f.ruleId));
-    expect(ids.has('FS-IAC-001')).toBe(true);
-    expect(ids.has('FS-IAC-002')).toBe(true);
-    expect(ids.has('FS-IAC-003')).toBe(true);
+    const ids = res.findings.map((f) => f.ruleId);
+    expect(ids.filter((id) => id === 'FS-IAC-001')).toHaveLength(1); // ingress only, not egress
+    expect(ids).toContain('FS-IAC-002');
+    expect(ids).toContain('FS-IAC-003');
+    expect(ids).toContain('FS-IAC-004');
   });
 
   it('scans git history diffs for deleted secrets and redacts snippets', () => {
     const fakeAws = 'AKIA' + 'IOSFODNN7EXAMPLE';
     const mockDiff = [
       'commit abc123456789',
+      '    wip: testing key ' + fakeAws,
+      'diff --git a/src/config.ts b/src/config.ts',
       '+++ b/src/config.ts',
       `+const aws = "${fakeAws}";`,
     ].join('\n');
 
     const findings = scanGitHistory(dir, 10, () => mockDiff);
-    expect(findings).toHaveLength(1);
-    expect(findings[0]?.ruleId).toBe('FS-SEC-001-HIST');
+    expect(findings.length).toBeGreaterThanOrEqual(2);
+    expect(findings.some((f) => f.file === 'commit-message' && f.ruleId === 'FS-SEC-001-HIST')).toBe(true);
+    expect(findings.some((f) => f.file === 'src/config.ts' && f.ruleId === 'FS-SEC-001-HIST')).toBe(true);
     expect(findings[0]?.snippet).not.toContain(fakeAws);
     expect(findings[0]?.snippet).toContain('[REDACTED_SECRET]');
   });

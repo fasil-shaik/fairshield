@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -152,6 +153,7 @@ export async function runCli(
     const outputFile = getFlag(rest, '--output');
     const adaptersFlag = getFlag(rest, '--adapters');
     const useOsv = rest.includes('--osv');
+    const useStaged = rest.includes('--staged');
     const useGitHistory = rest.includes('--git-history');
     const useLicenses = rest.includes('--licenses');
     const useAi = rest.includes('--ai');
@@ -161,6 +163,25 @@ export async function runCli(
     const config = loadConfig(targetDir);
     const baseResult = await scanPath(targetDir, { config });
     let extraFindings = [...baseResult.findings];
+
+    if (useStaged) {
+      try {
+        const stagedOut = execFileSync(
+          'git',
+          ['diff', '--cached', '--name-only', '--diff-filter=ACMR'],
+          { cwd: resolve(targetDir), encoding: 'utf8' },
+        );
+        const stagedSet = new Set(
+          stagedOut
+            .split(/\r?\n/)
+            .map((s) => s.trim().replace(/\\/g, '/'))
+            .filter(Boolean),
+        );
+        extraFindings = extraFindings.filter((f) => stagedSet.has(f.file.replace(/\\/g, '/')));
+      } catch {
+        // Not a git repo or no staged files
+      }
+    }
 
     if (adaptersFlag) {
       const names = adaptersFlag

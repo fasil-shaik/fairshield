@@ -17,12 +17,12 @@ describe('adoption features (multi-ecosystem SBOM, webhooks, pre-commit hook)', 
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it('generates CycloneDX SBOM from pnpm-lock.yaml, requirements.txt, and go.mod', () => {
+  it('generates CycloneDX SBOM from pnpm-lock.yaml, yarn.lock (Berry), requirements.txt (unpinned), and go.mod', () => {
     writeFileSync(
       join(dir, 'pnpm-lock.yaml'),
       "lockfileVersion: '9.0'\npackages:\n  /zod@3.23.8:\n    resolution: {}\n",
     );
-    writeFileSync(join(dir, 'requirements.txt'), 'fastapi==0.115.0\n# comment\nrequests>=2.32.0\n');
+    writeFileSync(join(dir, 'requirements.txt'), 'fastapi==0.115.0\n# comment\nrequests>=2.32.0\nuvicorn\n');
     writeFileSync(join(dir, 'go.mod'), 'module example.com/app\nrequire (\n\tgithub.com/gin-gonic/gin v1.10.0\n)\n');
 
     const sbom = generateCycloneDxSbom(dir);
@@ -30,6 +30,7 @@ describe('adoption features (multi-ecosystem SBOM, webhooks, pre-commit hook)', 
     expect(purls.has('pkg:npm/zod@3.23.8')).toBe(true);
     expect(purls.has('pkg:pypi/fastapi@0.115.0')).toBe(true);
     expect(purls.has('pkg:pypi/requests@2.32.0')).toBe(true);
+    expect(purls.has('pkg:pypi/uvicorn')).toBe(true);
     expect(purls.has('pkg:golang/github.com/gin-gonic/gin@v1.10.0')).toBe(true);
   });
 

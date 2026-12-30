@@ -12,7 +12,7 @@ import { verifyAuditLog } from './audit-log.js';
 import { authenticateBearerToken } from './auth.js';
 import { renderDashboardHtml, renderDashboardLoginHtml } from './dashboard.js';
 import { FairShieldGuard } from './guard.js';
-import { verifyMcpToolPins } from './mcp-pinning.js';
+import { detectCrossServerShadowing, verifyMcpToolPins } from './mcp-pinning.js';
 
 const SESSION_COOKIE = 'fs_dash';
 const SESSION_TTL_MS = 60 * 60 * 1000;
@@ -461,26 +461,39 @@ export async function startGatewayServer(config: FairShieldConfig): Promise<Star
           return;
         }
 
-        if (method === 'tools/list' && pins && Object.keys(pins).length > 0) {
+        if (method === 'tools/list') {
           const tools = (upJson as { result?: { tools?: unknown } } | null)?.result?.tools;
           if (Array.isArray(tools)) {
-            const check = verifyMcpToolPins(
-              tools as Array<{ name: string; description?: string; inputSchema?: unknown }>,
-              pins,
-            );
-            if (!check.valid) {
+            const typedTools = tools as Array<{ name: string; description?: string; inputSchema?: unknown }>;
+            const shadow = detectCrossServerShadowing([{ server: upstreamKey, tools: typedTools }]);
+            if (!shadow.valid) {
               guard.evaluateResponse({ agentId: agent.agentId, tool: 'tools/list', response: upJson });
               sendJson(res, 403, {
                 jsonrpc: '2.0',
                 id: rpcId,
                 error: {
                   code: -32003,
-                  message: `MCP tool definitions changed since they were pinned (changed: ${
-                    check.changed.join(', ') || 'none'
-                  }; added: ${check.added.join(', ') || 'none'})`,
+                  message: `MCP tools/list blocked due to shadowing directive on upstream "${upstreamKey}"`,
                 },
               });
               return;
+            }
+            if (pins && Object.keys(pins).length > 0) {
+              const check = verifyMcpToolPins(typedTools, pins);
+              if (!check.valid) {
+                guard.evaluateResponse({ agentId: agent.agentId, tool: 'tools/list', response: upJson });
+                sendJson(res, 403, {
+                  jsonrpc: '2.0',
+                  id: rpcId,
+                  error: {
+                    code: -32003,
+                    message: `MCP tool definitions changed since they were pinned (changed: ${
+                      check.changed.join(', ') || 'none'
+                    }; added: ${check.added.join(', ') || 'none'})`,
+                  },
+                });
+                return;
+              }
             }
           }
         }

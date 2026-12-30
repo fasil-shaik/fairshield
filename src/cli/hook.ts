@@ -6,9 +6,9 @@ const HOOK_MARKER = '# fairshield-managed-pre-commit';
 const HOOK_SCRIPT = `#!/bin/sh
 ${HOOK_MARKER}
 if command -v fairshield >/dev/null 2>&1; then
-  fairshield scan . --format console
+  fairshield scan . --staged --format console
 else
-  npx --yes fairshield scan . --format console
+  npx --yes fairshield scan . --staged --format console
 fi
 `;
 
