@@ -227,26 +227,31 @@ export function scanRuntimeCves(file: WalkedFile): Finding[] {
       const reqM = /^\s*requires-python\s*=\s*["']([^"']+)["']/i.exec(lines[i] ?? '');
       if (!reqM?.[1]) continue;
       const spec = reqM[1];
-      const opM = /(<=|==|~=|>=|<)\s*(\d+)\.(\d+)/.exec(spec);
-      if (opM?.[1] && opM[2] && opM[3]) {
+      let hasPinnedOrUpperEol = false;
+      let hasLowerRangeEol = false;
+      for (const opM of spec.matchAll(/(<=|==|~=|>=|<)\s*(\d+)\.(\d+)/g)) {
         const op = opM[1];
         const maj = Number(opM[2]);
         const min = Number(opM[3]);
-        const isEol =
-          maj < 3 || (maj === 3 && (op === '<' ? min <= 11 : min < 11));
-        if (isEol) {
-          findings.push({
-            ruleId: 'FS-CVE-PY-001',
-            pack: 'infra-manifests',
-            severity: op === '>=' ? 'low' : 'medium',
-            title: `End-of-life Python requirement (${spec}) in pyproject.toml`,
-            message: `requires-python "${spec}" ${op === '>=' ? 'permits' : 'targets'} EOL Python (< 3.11).`,
-            file: p,
-            line: i + 1,
-            cwe: 'CWE-1104',
-            remediation: 'Update requires-python to ">=3.11" or ">=3.12".',
-          });
+        if (!op) continue;
+        if (op === '>=' && (maj < 3 || (maj === 3 && min < 11))) {
+          hasLowerRangeEol = true;
+        } else if (maj < 3 || (maj === 3 && (op === '<' ? min <= 11 : min < 11))) {
+          hasPinnedOrUpperEol = true;
         }
+      }
+      if (hasPinnedOrUpperEol || hasLowerRangeEol) {
+        findings.push({
+          ruleId: 'FS-CVE-PY-001',
+          pack: 'infra-manifests',
+          severity: hasPinnedOrUpperEol ? 'medium' : 'low',
+          title: `End-of-life Python requirement (${spec}) in pyproject.toml`,
+          message: `requires-python "${spec}" ${hasPinnedOrUpperEol ? 'targets' : 'permits'} EOL Python (< 3.11).`,
+          file: p,
+          line: i + 1,
+          cwe: 'CWE-1104',
+          remediation: 'Update requires-python to ">=3.11" or ">=3.12".',
+        });
       }
     }
   }

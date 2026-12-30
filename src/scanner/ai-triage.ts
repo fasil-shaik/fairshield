@@ -76,21 +76,24 @@ function readContextLines(rootDir: string, file: string, line: number, radius = 
 }
 
 const DANGEROUS_AI_OUTPUT_RX =
-  /(?:\|\s*(?:ba|z|k|da)?sh\b|\|\s*(?:perl|python\d*|ruby|node|php)\b|\b(?:curl|wget|nc|ncat|netcat|socat|telnet|ftp|tftp)\b|\b(?:bash|sh|zsh|ksh|powershell|pwsh|cmd\.exe)\s+-[a-z]*[ce]|\b(?:rm\s+-[a-z]*r[a-z]*f|chmod\s+(?:[0-7]*777|(?:[ugo]+|a)[+=]rwx)|chown\b|mkfifo\b)|:\(\)\s*\{[^}]*:\s*\|\s*:|\b(?:os\.(?:system|popen|exec\w*)|subprocess\.(?:run|Popen|call|check_output)|child_process|execSync|spawnSync|ShellExecute|WScript\.Shell|Invoke-Expression|\biex\b|DownloadString|WebClient)\b|\b(?:eval|exec)\s*\(|\bnew\s+Function\b|\bFunction\s*\(|<(?:script|svg|iframe|object|embed)\b|\bon\w+\s*=)/i;
+  /(?:\|\s*(?:ba|z|k|da)?sh\b|\|\s*(?:perl|python\d*|ruby|node|php)\b|\b(?:curl|wget|nc|ncat|netcat|socat|telnet|ftp|tftp)\b|\b(?:bash|sh|zsh|ksh|powershell|pwsh|cmd\.exe)\s+-[a-z]*[ce]|\b(?:node|ruby|perl)\s+-[a-z]*e\b|\bphp\s+-[a-z]*r\b|\bpython\d*\s+-[a-z]*c\b|\bawk\b[^;\n]*\bsystem\s*\(|\bfind\b[^;\n]*-exec\b|\bLD_PRELOAD\s*=|\bsetsid\b|\bopenssl\s+s_client\b|\/dev\/(?:tcp|udp)\/|\bsource\s+\S|\b(?:rm\s+-[a-z]*r[a-z]*f|chmod\s+(?:[0-7]*777|(?:[ugo]+|a)[+=](?:rwx|rw|w))|chown\b|mkfifo\b)|:\(\)\s*\{[^}]*:\s*\|\s*:|\b(?:os\.(?:system|popen|exec\w*)|subprocess\b|import\s+(?:os|subprocess|socket)\b|child_process|execSync|spawnSync|ShellExecute|WScript\.Shell|Invoke-Expression|\biex\b|DownloadString|WebClient)\b|\b(?:eval|exec)\s*\(|\bnew\s+Function\b|\bFunction\s*\(|\b(?:setTimeout|setInterval)\s*\(\s*['"\x60]|javascript\s*:|<(?:script|svg|iframe|object|embed)\b|\bon\w+\s*=)/i;
 
 const DIFF_ALLOWLIST_RX = /(?:^|\n)(?:---\s+\S|\+\+\+\s+\S|@@\s+-\d+|diff\s+--git\s|[+-][^\s+-])|```/;
-const SAFE_EXPR_ALLOWLIST_RX = /^[a-zA-Z_$][\w.$[\]()'"`]*$/;
+const SAFE_EXPR_ALLOWLIST_RX = /^[a-zA-Z_$][\w.$[\]()'"\x60]*$/;
+
+const normalizeAiCheck = (s: string): string => s.replace(/\\([a-zA-Z])/g, '$1');
 
 function isSafeSuggestedPatch(patch: string): boolean {
   if (DIFF_ALLOWLIST_RX.test(patch)) {
-    // Only inspect non-removed lines so `-eval(x);` in a unified diff is allowed while `+...` is checked.
+    // Only inspect non-removed lines so removed dangerous calls in a unified diff are allowed while added lines are checked.
     const addedOrContext = patch
       .split(/\r?\n/)
       .filter((l) => !/^-(?!-)/.test(l))
+      .map((l) => l.replace(/^\+/, ''))
       .join('\n');
-    return !DANGEROUS_AI_OUTPUT_RX.test(addedOrContext);
+    return !DANGEROUS_AI_OUTPUT_RX.test(normalizeAiCheck(addedOrContext));
   }
-  return SAFE_EXPR_ALLOWLIST_RX.test(patch.trim()) && !DANGEROUS_AI_OUTPUT_RX.test(patch);
+  return SAFE_EXPR_ALLOWLIST_RX.test(patch.trim()) && !DANGEROUS_AI_OUTPUT_RX.test(normalizeAiCheck(patch));
 }
 
 function parseTriageJson(rawText: string): FindingTriage {
@@ -106,7 +109,7 @@ function parseTriageJson(rawText: string): FindingTriage {
     const confRaw = typeof parsed['confidence'] === 'number' ? parsed['confidence'] : 0.5;
     const confidence = Math.max(0, Math.min(1, confRaw));
     const rawReason = typeof parsed['reason'] === 'string' ? parsed['reason'].slice(0, 300) : 'No reason provided';
-    const reason = DANGEROUS_AI_OUTPUT_RX.test(rawReason) ? '[BLOCKED_UNSAFE_REASON]' : rawReason;
+    const reason = DANGEROUS_AI_OUTPUT_RX.test(normalizeAiCheck(rawReason)) ? '[BLOCKED_UNSAFE_REASON]' : rawReason;
     const rawPatch =
       typeof parsed['suggestedPatch'] === 'string' && parsed['suggestedPatch'].trim().length > 0
         ? parsed['suggestedPatch'].slice(0, 500)

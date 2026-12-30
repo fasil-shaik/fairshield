@@ -72,7 +72,11 @@ export async function scanPath(targetDir: string, options: ScanOptions = {}): Pr
         ...runRegexRules(infraFile, INFRA_REGEX_RULES).filter((f) => {
           if (f.ruleId !== 'FS-INF-009') return true;
           const lineText = infraLines[f.line - 1] ?? '';
-          return !/^\s*(?:echo|printf)\s+(?:"[^$`"]*"|'[^']*')\s*(?:;.*)?$/i.test(lineText);
+          if (/^\s*(?:echo|printf)\s+(?:"[^$`"]*"|'[^']*')\s*(?:;.*)?$/i.test(lineText)) return false;
+          if (/\.py$/i.test(file.relativePath) && /(["'])[^\n]*?\b(?:chmod|install)\b[^\n]*?\1/.test(lineText)) {
+            return false;
+          }
+          return true;
         }),
       );
       findings.push(...runRegexRules(file, CONFIG_FILE_RULES));

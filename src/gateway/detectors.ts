@@ -151,7 +151,7 @@ export function detectPathTraversal(args: Record<string, unknown>, allowedRoots:
   for (const { key, val, pathKey } of collectPathValues(args)) {
     const decoded = decodeRepeatedly(val);
     if (decoded.includes('\0')) return `Null byte blocked in "${key}"`;
-    if (decoded.startsWith('\\\\') || /^~[\\/]/.test(decoded)) {
+    if (decoded.startsWith('\\\\') || /^~[\\/]/.test(decoded) || /\.{3,}[\\/]/.test(decoded)) {
       return `Path traversal, home, or UNC path blocked in "${key}": ${val}`;
     }
     const hasDotDot = /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(decoded);
@@ -159,7 +159,14 @@ export function detectPathTraversal(args: Record<string, unknown>, allowedRoots:
     const windowsAbs = /^[a-z]:[\\/]/i.test(decoded);
     if (!pathKey) {
       if (hasDotDot) {
-        return `Path traversal or UNC path blocked in "${key}": ${val}`;
+        if (allowedRoots.length === 0) {
+          return `Path traversal or UNC path blocked in "${key}": ${val}`;
+        }
+        const resolved = resolve(allowedRoots[0]!, decoded);
+        const real = realCandidate(resolved);
+        if (!allowedRoots.some((root) => isInside(root, resolved) && isInside(realCandidate(resolve(root)), real))) {
+          return `Path escapes allowed roots in "${key}": ${val}`;
+        }
       }
       if (
         /^\/(?:etc|proc|sys|dev|boot|root|private\/etc)(?:\/|$)/i.test(normalizedSlashes) ||
