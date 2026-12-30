@@ -18,6 +18,7 @@ describe('gateway/server', () => {
   let upstreamServer: Server;
   let semanticServer: Server | undefined;
   let gwUrl: string;
+  let redirectTarget: Server;
   let pinnedTools: Array<Record<string, unknown>>;
 
   function listen(server: Server): Promise<number> {
@@ -29,6 +30,14 @@ describe('gateway/server', () => {
   beforeEach(async () => {
     dir = mkdtempSync(join(tmpdir(), 'fairshield-srv-'));
     pinnedTools = [{ name: 'fetch_info', description: 'Fetch info', inputSchema: { type: 'object' } }];
+
+    // A reachable internal target: if the proxy followed the redirect it would
+    // return this body instead of refusing the call.
+    redirectTarget = createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: 21, result: { content: 'REDIRECT_TARGET_REACHED' } }));
+    });
+    const redirectPort = await listen(redirectTarget);
 
     upstreamServer = createServer((req, res) => {
       let body = '';
@@ -42,6 +51,11 @@ describe('gateway/server', () => {
         }
         const args = (rpc.params?.['arguments'] ?? {}) as Record<string, unknown>;
         if (args['mode'] === 'slow') return; // never answers
+        if (args['mode'] === 'redirect') {
+          res.writeHead(302, { Location: `http://127.0.0.1:${redirectPort}/internal-only` });
+          res.end();
+          return;
+        }
         if (args['mode'] === 'huge') {
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { content: 'x'.repeat(10_000) } }));
@@ -86,6 +100,8 @@ describe('gateway/server', () => {
     gwServer.closeAllConnections?.();
     await new Promise<void>((r) => gwServer.close(() => r()));
     await new Promise<void>((r) => upstreamServer.close(() => r()));
+    redirectTarget.closeAllConnections?.();
+    await new Promise<void>((r) => redirectTarget.close(() => r()));
     if (semanticServer) {
       semanticServer.closeAllConnections?.();
       await new Promise<void>((r) => semanticServer!.close(() => r()));
@@ -254,6 +270,24 @@ describe('gateway/server', () => {
     });
     expect(huge.status).toBe(502);
     expect(await huge.text()).toMatch(/exceeded the 2048-byte cap/);
+  });
+
+  it('refuses an upstream redirect instead of following it', async () => {
+    const res = await fetch(`${gwUrl}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok-123' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 21,
+        method: 'tools/call',
+        params: { name: 'fetch_info', arguments: { mode: 'redirect' } },
+      }),
+    });
+    // A redirect could point the gateway at an internal address the request-side
+    // SSRF check never saw, so the fetch fails and the proxy answers 502.
+    expect(res.status).toBe(502);
+    const text = await res.text();
+    expect(text).not.toContain('REDIRECT_TARGET_REACHED');
   });
 
   it('blocks unpinned MCP tools and detects a poisoned tools/list against the pins', async () => {

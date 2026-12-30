@@ -325,6 +325,9 @@ export async function startGatewayServer(config: FairShieldConfig): Promise<Star
           },
           body: JSON.stringify(forwardBody),
           signal: controller.signal,
+          // A redirect could point the gateway at an internal address that the
+          // request-side SSRF check never saw, so a redirect is an error.
+          redirect: 'error',
         });
 
         const rawBody = await readCappedBody(upRes, config.gateway.maxUpstreamResponseBytes);

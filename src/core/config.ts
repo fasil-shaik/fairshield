@@ -51,7 +51,7 @@ export function createDefaultConfig(rootDir = '.'): FairShieldConfig {
       upstreams: {},
       auditLogPath: '.fairshield/audit.jsonl',
       mcpToolPins: {},
-      upstreamTimeoutMs: 30_000,
+      upstreamTimeoutMs: 10_000,
       maxUpstreamResponseBytes: 5_242_880,
       maxMcpLineBytes: 1_048_576,
     },

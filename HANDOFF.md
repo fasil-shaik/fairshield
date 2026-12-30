@@ -4,8 +4,10 @@ FairShield, reviewed and hardened. This file says what was wrong, what changed,
 how each change was proved, what I left alone, and the decisions taken.
 
 - Repo: https://github.com/fasil-shaik/fairshield
-- Pushed to `main`. Remote head at the time of writing: `d5f2ce6`
-  (https://github.com/fasil-shaik/fairshield/commit/d5f2ce6)
+- Pushed to `main`. History: `ced139a` merges PR #1 and extends it, `d5f2ce6`
+  records the four decisions, and the commit that carries this file restores the
+  upstream redirect refusal and the single audit entry per semantic-checked call.
+  Latest: https://github.com/fasil-shaik/fairshield/commits/main
 - Author on every commit: Fasil Shaik <fasi.knl@gmail.com>, with two trailers:
   `Co-authored-by: Instinct (AI) <noreply@instinct.com>` and
   `Co-authored-by: Muse (munna) <noreply@meta.com>`. Muse's own merged commit
@@ -16,7 +18,7 @@ how each change was proved, what I left alone, and the decisions taken.
 ```bash
 npm ci
 npm run typecheck
-npm test          # 70 tests, 14 files
+npm test          # 72 tests, 14 files
 npm run build
 node dist/cli/index.js scan . --format console   # self-scan: exit 0
 ```
@@ -119,14 +121,27 @@ Ship the log off-box if that matters.
   are still logged, but capped at 20 per address and 200 per minute, after which
   they are dropped and counted. The recorded endpoint is the path without the
   query string.
-- The MCP proxy had no timeout and no response cap. Upstream calls abort after
-  `gateway.upstreamTimeoutMs` (30s) and a response over
-  `gateway.maxUpstreamResponseBytes` (5 MiB) is refused rather than buffered. The
-  stdio proxy drops any JSON-RPC line over `gateway.maxMcpLineBytes`.
+- The MCP proxy had no timeout, no response cap, and followed redirects. Upstream
+  calls now abort after `gateway.upstreamTimeoutMs` (default 10s, documented),
+  a response over `gateway.maxUpstreamResponseBytes` (5 MiB) is refused rather
+  than buffered, and the fetch sends `redirect: 'error'`: a redirect could point
+  the gateway at an internal address the request-side SSRF check never saw. A
+  test stands up a reachable local redirect target and asserts the proxy answers
+  502 without ever reaching it. The stdio proxy drops any JSON-RPC line over
+  `gateway.maxMcpLineBytes`.
 - Tool pinning and the semantic check existed but nothing outside tests called
   them. Both are wired in now: pins refuse an unpinned `tools/call` and refuse a
   `tools/list` that no longer matches, and a configured semantic endpoint can
-  escalate an allowed call to deny (never the reverse).
+  escalate an allowed call to deny (never the reverse). A semantic-checked call
+  writes exactly one audit entry: the internal evaluation runs without
+  recording, then the call is finished once. A test asserts one entry per call
+  for both an allowed and a denied verdict.
+
+Two of these were mine to fix after the merge: replacing `server.ts` had dropped
+Muse's `redirect: 'error'` (and moved the fixed 10s timeout to a 30s default),
+and routing the semantic path through the recording evaluator had doubled its
+audit entries. Both are restored above with a regression test each; the tests
+fail if the fix is reverted.
 
 ### Fair usage (`src/gateway/rate-limiter.ts`, `guard.ts`)
 

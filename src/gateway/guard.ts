@@ -225,7 +225,10 @@ export class FairShieldGuard {
     req: ToolCallRequest,
     semanticEvaluator: (req: ToolCallRequest) => Promise<{ block: boolean; reason?: string }>,
   ): Promise<GuardVerdict> {
-    const base = await this.evaluateRequestAsync(req);
+    // Evaluate without recording, then write exactly one audit entry for the
+    // call: the semantic verdict is part of the same call, not a second one.
+    const ssrfHit = this.config.gateway.blockSSRF ? await detectSSRFAsync(req.args) : null;
+    const base = this.evaluateRequestInternal(req, false, ssrfHit);
     if (!base.allowed) {
       return this.finishRequest(req, base);
     }

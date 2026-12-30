@@ -172,6 +172,28 @@ describe('gateway security hardening', () => {
     });
   });
 
+  describe('semantic check', () => {
+    it('writes exactly one audit entry per semantic-checked call', async () => {
+      const auditPath = join(dir, 'semantic-audit.jsonl');
+      const guard = makeGuard(dir, {}, auditPath);
+      const call = { agentId: 'agent-a', tool: 'read_file', args: { path: join(dir, 'notes.txt') } };
+
+      const allowed = await guard.evaluateRequestWithSemanticCheck(call, async () => ({ block: false }));
+      expect(allowed.allowed).toBe(true);
+
+      const denied = await guard.evaluateRequestWithSemanticCheck(call, async () => ({
+        block: true,
+        reason: 'call does not match the stated task',
+      }));
+      expect(denied.allowed).toBe(false);
+      expect(denied.ruleHits).toContain('FS-GW-SEMANTIC-DENY');
+
+      const lines = readFileSync(auditPath, 'utf8').trim().split('\n');
+      expect(lines).toHaveLength(2);
+      expect(verifyAuditLog(auditPath).valid).toBe(true);
+    });
+  });
+
   describe('fair-usage limiter', () => {
     it('does not charge denied calls against the quota', () => {
       const cfg = createDefaultConfig(dir);

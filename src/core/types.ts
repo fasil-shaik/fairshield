@@ -110,7 +110,7 @@ export interface FairShieldConfig {
     readonly mcpToolPins: Readonly<Record<string, Readonly<Record<string, string>>>>;
     /** Optional out-of-process semantic check; off unless configured. */
     readonly semanticCheck?: SemanticCheckConfig;
-    /** Timeout for one upstream MCP HTTP call. */
+    /** Timeout for one upstream MCP HTTP call (default 10s). Upstream redirects are refused. */
     readonly upstreamTimeoutMs: number;
     /** Hard cap on bytes read from an upstream MCP response. */
     readonly maxUpstreamResponseBytes: number;
