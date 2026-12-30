@@ -1,0 +1,72 @@
+import { execFileSync } from 'node:child_process';
+import { redactSecretsInPayload } from '../gateway/detectors.js';
+import type { Finding } from '../core/types.js';
+import { SECRETS_RULES } from './rules/secrets.js';
+
+export type GitLogExecFn = (targetDir: string, maxCommits: number) => string;
+
+const defaultGitLog: GitLogExecFn = (targetDir, maxCommits) =>
+  execFileSync('git', ['log', '-p', '-n', String(maxCommits), '--no-color'], {
+    cwd: targetDir,
+    encoding: 'utf8',
+    maxBuffer: 20 * 1024 * 1024,
+  });
+
+/**
+ * Scans recent git commit diffs for leaked secrets (even if later deleted from HEAD).
+ */
+export function scanGitHistory(
+  targetDir: string,
+  maxCommits = 50,
+  gitExec: GitLogExecFn = defaultGitLog,
+): Finding[] {
+  let diff = '';
+  try {
+    diff = gitExec(targetDir, maxCommits);
+  } catch {
+    return [];
+  }
+
+  const findings: Finding[] = [];
+  const seen = new Set<string>();
+  let currentCommit = 'HEAD';
+  let currentFile = 'git-history';
+
+  for (const line of diff.split(/\r?\n/)) {
+    if (line.startsWith('commit ')) {
+      currentCommit = line.slice(7, 15).trim();
+      continue;
+    }
+    if (line.startsWith('+++ b/')) {
+      currentFile = line.slice(6).trim();
+      continue;
+    }
+    if (!line.startsWith('+') || line.startsWith('+++')) continue;
+
+    const content = line.slice(1);
+    for (const rule of SECRETS_RULES) {
+      rule.pattern.lastIndex = 0;
+      if (rule.pattern.test(content)) {
+        const key = `${rule.ruleId}|${currentCommit}|${currentFile}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const { redacted } = redactSecretsInPayload(content.trim().slice(0, 140));
+        findings.push({
+          ruleId: `${rule.ruleId}-HIST`,
+          pack: 'secrets',
+          severity: rule.severity,
+          title: `${rule.title} (git history ${currentCommit})`,
+          message: `Secret found in commit ${currentCommit} for ${currentFile}.`,
+          file: currentFile,
+          line: 1,
+          snippet: String(redacted),
+          ...(rule.cwe ? { cwe: rule.cwe } : {}),
+          ...(rule.owasp ? { owasp: rule.owasp } : {}),
+          remediation: `${rule.remediation} Also rewrite git history or rotate immediately.`,
+        });
+      }
+    }
+  }
+
+  return findings;
+}

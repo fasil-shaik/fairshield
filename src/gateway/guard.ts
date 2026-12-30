@@ -5,10 +5,12 @@ import type {
   ToolCallRequest,
   ToolResponseCheck,
 } from '../core/types.js';
+import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { HashChainedAuditLog } from './audit-log.js';
 import {
   detectDangerousCommand,
+  detectDataExfiltration,
   detectPathTraversal,
   detectSSRFAsync,
   type SsrfOptions,
@@ -42,6 +44,8 @@ export class FairShieldGuard {
   private authFailureWindowCount = 0;
   private authFailuresDropped = 0;
   private readonly auditLog: HashChainedAuditLog;
+  private readonly pendingApprovals = new Set<string>();
+  private readonly approvedIds = new Set<string>();
 
   constructor(
     private readonly config: FairShieldConfig,
@@ -176,6 +180,35 @@ export class FairShieldGuard {
           allowed: false,
           reasons: [hit],
           ruleHits: ['FS-GW-SSRF'],
+          remainingQuota: quota.remainingRequests,
+        });
+      }
+    }
+
+    const exfilHit = detectDataExfiltration(req.args);
+    if (exfilHit) {
+      return finish({
+        decision: 'deny',
+        allowed: false,
+        reasons: [exfilHit],
+        ruleHits: ['FS-GW-EXFIL'],
+        remainingQuota: quota.remainingRequests,
+      });
+    }
+
+    const approvalTools = agentPolicy?.requireApprovalTools ?? gw.requireApprovalTools ?? [];
+    if (approvalTools.includes(req.tool)) {
+      if (req.approvalId && this.approvedIds.has(req.approvalId)) {
+        this.approvedIds.delete(req.approvalId);
+      } else {
+        const approvalId = randomUUID();
+        this.pendingApprovals.add(approvalId);
+        return finish({
+          decision: 'require_approval',
+          allowed: false,
+          approvalId,
+          reasons: [`Tool "${req.tool}" requires human approval before execution`],
+          ruleHits: ['FS-GW-HUMAN-APPROVAL'],
           remainingQuota: quota.remainingRequests,
         });
       }
@@ -398,6 +431,16 @@ export class FairShieldGuard {
   /** How many unauthenticated requests were refused a log entry because of the cap. */
   getDroppedAuthFailureCount(): number {
     return this.authFailuresDropped;
+  }
+
+  approvePendingRequest(approvalId: string): boolean {
+    if (!this.pendingApprovals.delete(approvalId)) return false;
+    this.approvedIds.add(approvalId);
+    return true;
+  }
+
+  denyPendingRequest(approvalId: string): boolean {
+    return this.pendingApprovals.delete(approvalId);
   }
 
   private finishRequest(req: ToolCallRequest, verdict: GuardVerdict): GuardVerdict {

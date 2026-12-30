@@ -528,3 +528,23 @@ export function detectPromptInjectionInPayload(payload: unknown): { sanitized: u
   });
   return { sanitized, hit };
 }
+
+/**
+ * Detects potential data exfiltration: large encoded blobs (base64/hex >= 512 chars)
+ * or sensitive file/credential markers paired with an outbound HTTP(S) URL.
+ */
+export function detectDataExfiltration(args: Record<string, unknown>): string | null {
+  const strings = collectStrings(args);
+  const hasOutboundUrl = strings.some((s) => /\bhttps?:\/\/[^\s"'`]+/i.test(s));
+  if (!hasOutboundUrl) return null;
+
+  for (const s of strings) {
+    if (/[A-Za-z0-9+/]{512,}={0,2}/.test(s) || /\b[0-9a-f]{512,}\b/i.test(s)) {
+      return 'Potential data exfiltration blocked: large encoded payload sent with outbound URL';
+    }
+    if (/(?:\/etc\/shadow|~\/\.ssh\/id_rsa|\.env\b|BEGIN (?:RSA|OPENSSH) PRIVATE KEY)/i.test(s)) {
+      return 'Potential data exfiltration blocked: sensitive credential reference sent with outbound URL';
+    }
+  }
+  return null;
+}

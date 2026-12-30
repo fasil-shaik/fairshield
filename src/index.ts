@@ -5,6 +5,8 @@ export * from './scanner/adapters.js';
 export * from './scanner/osv.js';
 export * from './scanner/suppressions.js';
 export * from './scanner/ai-triage.js';
+export * from './scanner/git-history.js';
+export * from './scanner/sbom.js';
 export * from './reporters/index.js';
 export * from './gateway/auth.js';
 export * from './gateway/detectors.js';

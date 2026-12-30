@@ -15,8 +15,10 @@ import { formatReport, type ReportFormat } from '../reporters/index.js';
 import { parseSarifToScanResult } from '../reporters/sarif.js';
 import { runExternalAdapters, type ExternalAdapterName } from '../scanner/adapters.js';
 import { triageFindingsWithAi } from '../scanner/ai-triage.js';
+import { scanGitHistory } from '../scanner/git-history.js';
 import { scanPath } from '../scanner/index.js';
 import { queryOsvDependencies } from '../scanner/osv.js';
+import { generateCycloneDxSbom, scanLicenses } from '../scanner/sbom.js';
 import {
   filterBaselinedFindings,
   filterInlineSuppressions,
@@ -73,6 +75,8 @@ const HELP_TEXT = [
   '  fairshield init [dir]                  Create fairshield.config.json',
   '  fairshield scan [dir] [options]        Scan a codebase (--format console|json|sarif|html, --output <file>)',
   '      --osv                              Also query the OSV advisory database (network)',
+  '      --git-history                      Scan git commit diffs for historical secrets',
+  '      --licenses                         Flag copyleft/restricted SPDX licenses',
   '      --adapters semgrep,trivy,gitleaks  Run external scanners when installed',
   '      --semgrep-remote-registry          Let Semgrep fetch hosted rules (uploads code)',
   '      --ai [--ai-provider ollama|openai] [--ai-url URL] [--ai-model NAME]',
@@ -89,6 +93,7 @@ const HELP_TEXT = [
   '  fairshield mcp-pin --url <mcp-url>     Print tool pins for gateway.mcpToolPins',
   '  fairshield verify-audit [file]         Verify the hash chain and head anchor of an audit log',
   '  fairshield report --input <file>       Re-render a JSON or SARIF report (--format, --output)',
+  '  fairshield sbom [dir] [--output file]  Generate a CycloneDX 1.5 JSON SBOM',
   '  fairshield --version                   Print the version',
 ].join('\n');
 
@@ -106,6 +111,20 @@ export async function runCli(
 
   if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') {
     io.log(HELP_TEXT);
+    return 0;
+  }
+
+  if (cmd === 'sbom') {
+    const targetDir = rest[0] && !rest[0].startsWith('--') ? rest[0] : '.';
+    const outputFile = getFlag(rest, '--output');
+    const sbom = JSON.stringify(generateCycloneDxSbom(targetDir), null, 2);
+    if (outputFile) {
+      mkdirSync(dirname(resolve(outputFile)), { recursive: true });
+      writeFileSync(outputFile, sbom, 'utf8');
+      io.log(`Wrote CycloneDX SBOM to ${outputFile}`);
+    } else {
+      io.log(sbom);
+    }
     return 0;
   }
 
@@ -129,6 +148,8 @@ export async function runCli(
     const outputFile = getFlag(rest, '--output');
     const adaptersFlag = getFlag(rest, '--adapters');
     const useOsv = rest.includes('--osv');
+    const useGitHistory = rest.includes('--git-history');
+    const useLicenses = rest.includes('--licenses');
     const useAi = rest.includes('--ai');
     const allowSemgrepRegistry = rest.includes('--semgrep-remote-registry');
     const baselineFile = getFlag(rest, '--baseline');
@@ -150,6 +171,14 @@ export async function runCli(
     if (useOsv) {
       const osvFindings = await queryOsvDependencies(targetDir);
       extraFindings.push(...osvFindings);
+    }
+
+    if (useGitHistory) {
+      extraFindings.push(...scanGitHistory(targetDir));
+    }
+
+    if (useLicenses) {
+      extraFindings.push(...scanLicenses(targetDir));
     }
 
     extraFindings = filterInlineSuppressions(targetDir, extraFindings);

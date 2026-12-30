@@ -57,3 +57,32 @@ export function verifyMcpToolPins(
     currentPins,
   };
 }
+
+export interface ServerToolsEntry {
+  readonly server: string;
+  readonly tools: readonly McpToolDefinition[];
+}
+
+export interface CrossServerShadowingResult {
+  readonly valid: boolean;
+  readonly collisions: readonly { readonly tool: string; readonly servers: readonly string[] }[];
+}
+
+/**
+ * Detects cross-server tool-name collisions across multiple MCP servers (tool shadowing risk).
+ */
+export function detectCrossServerShadowing(entries: readonly ServerToolsEntry[]): CrossServerShadowingResult {
+  const byTool = new Map<string, string[]>();
+  for (const entry of entries) {
+    for (const tool of entry.tools) {
+      const list = byTool.get(tool.name) ?? [];
+      if (!list.includes(entry.server)) list.push(entry.server);
+      byTool.set(tool.name, list);
+    }
+  }
+  const collisions: Array<{ tool: string; servers: string[] }> = [];
+  for (const [tool, servers] of byTool.entries()) {
+    if (servers.length > 1) collisions.push({ tool, servers });
+  }
+  return { valid: collisions.length === 0, collisions };
+}

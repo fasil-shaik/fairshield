@@ -41,7 +41,7 @@ export interface ScanResult {
   readonly summary: ScanSummary;
 }
 
-export type Decision = 'allow' | 'deny' | 'redact' | 'rate_limit';
+export type Decision = 'allow' | 'deny' | 'redact' | 'rate_limit' | 'require_approval';
 
 export type PromptInjectionAction = 'deny' | 'redact' | 'warn';
 
@@ -63,6 +63,7 @@ export interface AgentPolicy {
   readonly role?: AgentRole;
   readonly allowedTools?: readonly string[];
   readonly deniedTools?: readonly string[];
+  readonly requireApprovalTools?: readonly string[];
   readonly rateLimit?: RateLimitPolicy;
 }
 
@@ -106,6 +107,8 @@ export interface FairShieldConfig {
     readonly allowUnknownAgents?: boolean;
     readonly upstreams: Readonly<Record<string, UpstreamMcpServer>>;
     readonly auditLogPath: string;
+    /** Tools that pause with `require_approval` until approved by a human/admin. */
+    readonly requireApprovalTools?: readonly string[];
     /** Per-upstream tool pinning: upstreamKey -> toolName -> sha256 of the tool definition. */
     readonly mcpToolPins: Readonly<Record<string, Readonly<Record<string, string>>>>;
     /** Optional out-of-process semantic check; off unless configured. */
@@ -124,6 +127,7 @@ export interface ToolCallRequest {
   readonly tool: string;
   readonly args: Record<string, unknown>;
   readonly cost?: number;
+  readonly approvalId?: string;
 }
 
 export interface ToolResponseCheck {
@@ -139,6 +143,7 @@ export interface GuardVerdict {
   readonly ruleHits: readonly string[];
   readonly redactedPayload?: unknown;
   readonly remainingQuota?: number;
+  readonly approvalId?: string;
 }
 
 export interface AuditEvent {
