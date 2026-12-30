@@ -1,4 +1,5 @@
 import type { Finding } from '../../core/types.js';
+import { redactSnippet } from '../../core/secrets.js';
 import type { WalkedFile } from '../walker.js';
 import type { RegexRuleSpec } from './types.js';
 
@@ -37,6 +38,14 @@ export const INFRA_REGEX_RULES: readonly RegexRuleSpec[] = [
     owasp: 'A02:2021',
     remediation: 'Use https:// for all package registries and artifact downloads.',
   },
+
+  { ruleId: 'FS-INF-006', pack: 'infra-manifests', severity: 'high', title: 'Privileged container / host network', message: 'privileged: true or hostNetwork: true removes container isolation.', pattern: /^\s*(?:privileged|hostNetwork)\s*:\s*true\b/i, cwe: 'CWE-250', owasp: 'A05:2021', remediation: 'Drop privileged/hostNetwork; grant only specific capabilities.' },
+  { ruleId: 'FS-INF-007', pack: 'infra-manifests', severity: 'medium', title: 'Container runs as UID 0', message: 'runAsUser: 0 runs the workload as root.', pattern: /^\s*runAsUser\s*:\s*0\b/, cwe: 'CWE-250', owasp: 'A05:2021', remediation: 'Set runAsUser to a non-zero UID and runAsNonRoot: true.' },
+  { ruleId: 'FS-INF-008', pack: 'infra-manifests', severity: 'medium', title: 'TLS verification disabled in download', message: 'curl -k / wget --no-check-certificate disables TLS verification.', pattern: /\b(?:curl\b[^|;&\n]*\s-k\b|wget\b[^|;&\n]*--no-check-certificate)/i, cwe: 'CWE-295', owasp: 'A02:2021', remediation: 'Keep TLS verification on and pin checksums.' },
+  { ruleId: 'FS-INF-009', pack: 'infra-manifests', severity: 'medium', title: 'World-writable permissions (chmod 777)', message: 'chmod 777 makes files world-writable.', pattern: /\bchmod\s+(?:-R\s+)?0?777\b/, cwe: 'CWE-732', owasp: 'A05:2021', remediation: 'Use least-privilege permissions (e.g. 750/640).' },
+  { ruleId: 'FS-INF-010', pack: 'infra-manifests', severity: 'medium', title: 'Unpinned base image (latest)', message: 'Base image uses the mutable latest tag or no tag.', pattern: /^\s*FROM\s+[a-z0-9._/-]+(?::latest)?\s*$/i, fileFilter: (p) => /(?:^|\/)Dockerfile(?:\.[^/]+)?$/i.test(p), cwe: 'CWE-1104', owasp: 'A06:2021', remediation: 'Pin base images by version tag and digest.' },
+  { ruleId: 'FS-INF-011', pack: 'infra-manifests', severity: 'high', title: 'GitHub Actions write-all permissions', message: 'permissions: write-all grants excessive workflow token access.', pattern: /^\s*permissions\s*:\s*write-all\b/i, cwe: 'CWE-250', owasp: 'A05:2021', remediation: 'Grant least-privilege permissions per job.' },
+  { ruleId: 'FS-INF-012', pack: 'infra-manifests', severity: 'medium', title: 'Unpinned GitHub Action reference', message: 'Action pinned to a branch (main/master) instead of a SHA/version.', pattern: /^\s*-?\s*uses\s*:\s*[\w.-]+\/[\w.-]+@(?:main|master)\b/i, cwe: 'CWE-829', owasp: 'A08:2021', remediation: 'Pin actions to a full commit SHA.' },
 ];
 
 /**
@@ -95,7 +104,7 @@ export function scanPackageJson(file: WalkedFile): Finding[] {
           message: `Lifecycle script "${hook}" invokes network or shell execution commands.`,
           file: file.relativePath,
           line: findLine(`"${hook}"`),
-          snippet: `"${hook}": "${cmd.slice(0, 120)}"`,
+          snippet: redactSnippet(`"${hook}": "${cmd}"`, 120),
           cwe: 'CWE-506',
           owasp: 'A08:2021',
           remediation: 'Audit the lifecycle script and avoid running remote downloads during npm install.',

@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import {
+  closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeSync,
+} from 'node:fs';
 import { dirname } from 'node:path';
 import type { AuditEvent, Decision } from '../core/types.js';
 
@@ -9,22 +11,76 @@ function computeEventHash(eventWithoutHash: Omit<AuditEvent, 'hash'>): string {
   return createHash('sha256').update(JSON.stringify(eventWithoutHash)).digest('hex');
 }
 
+export function auditHeadPath(filePath: string): string {
+  return `${filePath}.head.json`;
+}
+
+interface AuditHead { seq: number; hash: string; totalEntries: number }
+
+function readHead(filePath: string): AuditHead | null {
+  const headPath = auditHeadPath(filePath);
+  if (!existsSync(headPath)) return null;
+  return JSON.parse(readFileSync(headPath, 'utf8')) as AuditHead;
+}
+
+function readLines(filePath: string): string[] {
+  if (!existsSync(filePath)) return [];
+  return readFileSync(filePath, 'utf8').split(/\r?\n/).filter((l) => l.trim().length > 0);
+}
+
+function parseLine(line: string, lineNo: number): AuditEvent {
+  try {
+    return JSON.parse(line) as AuditEvent;
+  } catch {
+    throw new Error(`FairShield audit log line ${lineNo} is corrupt JSON; refusing to continue`);
+  }
+}
+
 export class HashChainedAuditLog {
   private seq = 0;
   private lastHash = GENESIS_HASH;
 
   constructor(private readonly filePath: string) {
     mkdirSync(dirname(filePath), { recursive: true });
-    if (existsSync(filePath)) {
-      const lines = readFileSync(filePath, 'utf8')
-        .split(/\r?\n/)
-        .filter((l) => l.trim().length > 0);
-      if (lines.length > 0) {
-        const last = JSON.parse(lines[lines.length - 1]!) as AuditEvent;
-        this.seq = last.seq;
-        this.lastHash = last.hash;
+    this.syncFromDisk(true);
+  }
+
+  private syncFromDisk(strict: boolean): void {
+    const lines = readLines(this.filePath);
+    const head = readHead(this.filePath);
+    if (lines.length === 0) {
+      if (head && head.totalEntries > 0 && strict) {
+        throw new Error('FairShield audit log is missing/truncated but its head record exists; refusing to continue');
+      }
+      this.seq = 0;
+      this.lastHash = GENESIS_HASH;
+      return;
+    }
+    const last = parseLine(lines[lines.length - 1]!, lines.length);
+    if (head && strict && (head.seq !== last.seq || head.hash !== last.hash || head.totalEntries !== lines.length)) {
+      throw new Error('FairShield audit log tail does not match its head record (possible truncation); refusing to continue');
+    }
+    this.seq = last.seq;
+    this.lastHash = last.hash;
+  }
+
+  private acquireLock(): () => void {
+    const lockPath = `${this.filePath}.lock`;
+    for (let attempt = 0; attempt < 200; attempt++) {
+      try {
+        const fd = openSync(lockPath, 'wx');
+        return () => {
+          try { closeSync(fd); } catch { /* already closed */ }
+          try { unlinkSync(lockPath); } catch { /* already removed */ }
+        };
+      } catch {
+        try {
+          if (Date.now() - statSync(lockPath).mtimeMs > 10_000) unlinkSync(lockPath);
+        } catch { /* lock vanished; retry */ }
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
       }
     }
+    throw new Error('FairShield audit log is locked by another process');
   }
 
   record(entry: {
@@ -34,21 +90,40 @@ export class HashChainedAuditLog {
     decision: Decision;
     reasons: readonly string[];
   }): AuditEvent {
-    const base: Omit<AuditEvent, 'hash'> = {
-      seq: ++this.seq,
-      timestamp: new Date().toISOString(),
-      agentId: entry.agentId,
-      tool: entry.tool,
-      phase: entry.phase,
-      decision: entry.decision,
-      reasons: entry.reasons,
-      prevHash: this.lastHash,
-    };
-    const hash = computeEventHash(base);
-    const full: AuditEvent = { ...base, hash };
-    this.lastHash = hash;
-    appendFileSync(this.filePath, JSON.stringify(full) + '\n', 'utf8');
-    return full;
+    const release = this.acquireLock();
+    try {
+      // Re-read tail under lock so concurrent processes cannot fork seq/hash.
+      this.syncFromDisk(false);
+      const base: Omit<AuditEvent, 'hash'> = {
+        seq: this.seq + 1,
+        timestamp: new Date().toISOString(),
+        agentId: entry.agentId,
+        tool: entry.tool,
+        phase: entry.phase,
+        decision: entry.decision,
+        reasons: entry.reasons,
+        prevHash: this.lastHash,
+      };
+      const hash = computeEventHash(base);
+      const full: AuditEvent = { ...base, hash };
+      const fd = openSync(this.filePath, 'a');
+      try {
+        writeSync(fd, JSON.stringify(full) + '\n');
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+      const totalEntries = readLines(this.filePath).length;
+      const head: AuditHead = { seq: full.seq, hash, totalEntries };
+      const headTmp = `${auditHeadPath(this.filePath)}.tmp`;
+      writeSync(openSync(headTmp, 'w'), JSON.stringify(head));
+      renameSync(headTmp, auditHeadPath(this.filePath));
+      this.seq = full.seq;
+      this.lastHash = hash;
+      return full;
+    } finally {
+      release();
+    }
   }
 }
 
@@ -60,16 +135,23 @@ export interface AuditVerificationResult {
 }
 
 /**
- * Verifies the SHA-256 hash chain of a FairShield JSONL audit log.
+ * Verifies the SHA-256 hash chain, sequence continuity, and (when present)
+ * the head sidecar, which makes tail truncation detectable.
  */
 export function verifyAuditLog(filePath: string): AuditVerificationResult {
-  if (!existsSync(filePath)) {
+  const lines = readLines(filePath);
+  let head: AuditHead | null = null;
+  try {
+    head = readHead(filePath);
+  } catch {
+    return { valid: false, totalEntries: lines.length, reason: 'Audit head record is corrupt' };
+  }
+  if (lines.length === 0) {
+    if (head && head.totalEntries > 0) {
+      return { valid: false, totalEntries: 0, reason: 'Audit log truncated: head record expects entries' };
+    }
     return { valid: true, totalEntries: 0 };
   }
-  const lines = readFileSync(filePath, 'utf8')
-    .split(/\r?\n/)
-    .filter((l) => l.trim().length > 0);
-
   let expectedPrev = GENESIS_HASH;
   for (let i = 0; i < lines.length; i++) {
     let parsed: AuditEvent;
@@ -78,18 +160,20 @@ export function verifyAuditLog(filePath: string): AuditVerificationResult {
     } catch {
       return { valid: false, totalEntries: lines.length, tamperedLine: i + 1, reason: 'Invalid JSON' };
     }
-
+    if (parsed.seq !== i + 1) {
+      return { valid: false, totalEntries: lines.length, tamperedLine: i + 1, reason: 'Sequence gap (entries removed or reordered)' };
+    }
     if (parsed.prevHash !== expectedPrev) {
       return { valid: false, totalEntries: lines.length, tamperedLine: i + 1, reason: 'prevHash mismatch' };
     }
-
     const { hash, ...rest } = parsed;
-    const expectedHash = computeEventHash(rest);
-    if (hash !== expectedHash) {
+    if (hash !== computeEventHash(rest)) {
       return { valid: false, totalEntries: lines.length, tamperedLine: i + 1, reason: 'SHA-256 hash mismatch' };
     }
     expectedPrev = hash;
   }
-
+  if (head && (head.totalEntries !== lines.length || head.hash !== expectedPrev || head.seq !== lines.length)) {
+    return { valid: false, totalEntries: lines.length, reason: 'Audit log tail truncated or extended vs head record' };
+  }
   return { valid: true, totalEntries: lines.length };
 }

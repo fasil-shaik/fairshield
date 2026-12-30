@@ -83,6 +83,8 @@ export interface FairShieldConfig {
     readonly promptInjectionAction: PromptInjectionAction;
     readonly rateLimit: RateLimitPolicy;
     readonly agents: readonly AgentPolicy[];
+    /** Fail-closed by default: unknown agentIds are denied unless this is explicitly true. */
+    readonly allowUnknownAgents?: boolean;
     readonly upstreams: Readonly<Record<string, UpstreamMcpServer>>;
     readonly auditLogPath: string;
   };

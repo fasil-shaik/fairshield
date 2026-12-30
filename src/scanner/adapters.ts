@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { Finding, Severity } from '../core/types.js';
+import { redactSecretString, redactSnippet } from '../core/secrets.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -43,11 +44,11 @@ function parseSemgrep(stdout: string): Finding[] {
       pack: 'custom',
       severity: mapSeverity(typeof extra['severity'] === 'string' ? extra['severity'] : undefined),
       title: checkId,
-      message: String(extra['message'] ?? 'Semgrep finding'),
+      message: redactSecretString(String(extra['message'] ?? 'Semgrep finding')).redacted,
       file: String(r['path'] ?? 'unknown').replace(/\\/g, '/'),
       line: typeof start['line'] === 'number' ? start['line'] : 1,
       ...(typeof start['col'] === 'number' ? { column: start['col'] } : {}),
-      ...(typeof extra['lines'] === 'string' ? { snippet: extra['lines'].slice(0, 160) } : {}),
+      ...(typeof extra['lines'] === 'string' ? { snippet: redactSnippet(extra['lines']) } : {}),
       remediation: 'Review Semgrep rule guidance and remediate the flagged pattern.',
     };
   });

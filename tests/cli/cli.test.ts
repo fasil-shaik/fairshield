@@ -38,6 +38,7 @@ describe('cli', () => {
 
   it('checks an agent tool call via check-call', async () => {
     const out: string[] = [];
+    await runCli(['agent', 'add', 'bot', '--dir', dir], { log: () => {}, err: () => {} });
     const code = await runCli(
       ['check-call', '--agent', 'bot', '--tool', 'read_file', '--args', '{"path":"../../etc/passwd"}', '--dir', dir],
       { log: (s) => out.push(s), err: (s) => out.push(s) },

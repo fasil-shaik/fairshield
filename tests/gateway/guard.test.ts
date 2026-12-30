@@ -38,7 +38,7 @@ describe('gateway/FairShieldGuard', () => {
     const cfg = createDefaultConfig(dir);
     const guard = new FairShieldGuard({
       ...cfg,
-      gateway: { ...cfg.gateway, auditLogPath: join(dir, 'audit.jsonl') },
+      gateway: { ...cfg.gateway, auditLogPath: join(dir, 'audit.jsonl'), agents: [{ agentId: 'agent-a', tokenHashSha256: '0'.repeat(64) }] },
     });
 
     const fair = guard.evaluateRequest({
@@ -70,7 +70,7 @@ describe('gateway/FairShieldGuard', () => {
     const cfg = createDefaultConfig(dir);
     const guard = new FairShieldGuard({
       ...cfg,
-      gateway: { ...cfg.gateway, auditLogPath: join(dir, 'audit.jsonl') },
+      gateway: { ...cfg.gateway, auditLogPath: join(dir, 'audit.jsonl'), agents: [{ agentId: 'agent-a', tokenHashSha256: '0'.repeat(64) }] },
     });
 
     const cmdBlocked = guard.evaluateRequest({
@@ -104,7 +104,7 @@ describe('gateway/FairShieldGuard', () => {
     const cfg = createDefaultConfig(dir);
     const guard = new FairShieldGuard({
       ...cfg,
-      gateway: { ...cfg.gateway, auditLogPath: join(dir, 'audit.jsonl') },
+      gateway: { ...cfg.gateway, auditLogPath: join(dir, 'audit.jsonl'), agents: [{ agentId: 'agent-a', tokenHashSha256: '0'.repeat(64) }] },
     });
 
     const fakeAws = 'AKIA' + 'IOSFODNN7EXAMPLE';
@@ -139,6 +139,10 @@ describe('gateway/FairShieldGuard', () => {
         ...cfg.gateway,
         auditLogPath: auditPath,
         rateLimit: { maxRequests: 2, windowMs: 60_000, maxBudgetPerWindow: 10 },
+        agents: [
+          { agentId: 'a1', tokenHashSha256: '0'.repeat(64) },
+          { agentId: 'a2', tokenHashSha256: '1'.repeat(64) },
+        ],
       },
     });
 

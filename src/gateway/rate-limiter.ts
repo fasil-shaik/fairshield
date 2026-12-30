@@ -1,10 +1,8 @@
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import type { RateLimitPolicy } from '../core/types.js';
 
-interface WindowBucket {
-  windowStartMs: number;
-  requests: number;
-  budgetUsed: number;
-}
+interface UsageEvent { t: number; cost: number }
 
 export interface QuotaCheckResult {
   readonly allowed: boolean;
@@ -13,43 +11,55 @@ export interface QuotaCheckResult {
 }
 
 /**
- * Per-agent sliding-window rate & budget limiter for fair-usage enforcement.
+ * Per-agent sliding-window rate & budget limiter.
+ * Events expire individually (true sliding window, not fixed buckets) and,
+ * when a state path is given, survive process restarts.
  */
 export class FairUsageLimiter {
-  private readonly buckets = new Map<string, WindowBucket>();
+  private readonly events = new Map<string, UsageEvent[]>();
+
+  constructor(private readonly statePath?: string) {
+    if (statePath && existsSync(statePath)) {
+      try {
+        const parsed = JSON.parse(readFileSync(statePath, 'utf8')) as Record<string, UsageEvent[]>;
+        for (const [agent, list] of Object.entries(parsed)) {
+          if (Array.isArray(list)) {
+            this.events.set(agent, list.filter((e) => typeof e?.t === 'number' && typeof e?.cost === 'number'));
+          }
+        }
+      } catch {
+        throw new Error(`FairShield rate-limit state at ${statePath} is corrupt; refusing to reset quotas silently`);
+      }
+    }
+  }
+
+  private persist(): void {
+    if (!this.statePath) return;
+    mkdirSync(dirname(this.statePath), { recursive: true });
+    const tmp = `${this.statePath}.tmp`;
+    writeFileSync(tmp, JSON.stringify(Object.fromEntries(this.events)), 'utf8');
+    renameSync(tmp, this.statePath);
+  }
 
   consume(agentId: string, policy: RateLimitPolicy, cost = 1, nowMs = Date.now()): QuotaCheckResult {
-    const existing = this.buckets.get(agentId);
-    let bucket: WindowBucket;
+    const safeCost = Number.isFinite(cost) ? Math.max(0, cost) : 1;
+    const cutoff = nowMs - policy.windowMs;
+    const list = (this.events.get(agentId) ?? []).filter((e) => e.t > cutoff);
+    this.events.set(agentId, list);
+    const budgetUsed = list.reduce((sum, e) => sum + e.cost, 0);
 
-    if (!existing || nowMs - existing.windowStartMs >= policy.windowMs) {
-      bucket = { windowStartMs: nowMs, requests: 0, budgetUsed: 0 };
-      this.buckets.set(agentId, bucket);
-    } else {
-      bucket = existing;
+    if (list.length + 1 > policy.maxRequests) {
+      return { allowed: false, remainingRequests: 0, reason: `Fair-usage request limit exceeded (${policy.maxRequests}/${policy.windowMs}ms)` };
     }
-
-    if (bucket.requests + 1 > policy.maxRequests) {
+    if (policy.maxBudgetPerWindow !== undefined && budgetUsed + safeCost > policy.maxBudgetPerWindow) {
       return {
         allowed: false,
-        remainingRequests: 0,
-        reason: `Fair-usage request limit exceeded (${policy.maxRequests}/${policy.windowMs}ms)`,
-      };
-    }
-
-    if (policy.maxBudgetPerWindow !== undefined && bucket.budgetUsed + cost > policy.maxBudgetPerWindow) {
-      return {
-        allowed: false,
-        remainingRequests: Math.max(0, policy.maxRequests - bucket.requests),
+        remainingRequests: Math.max(0, policy.maxRequests - list.length),
         reason: `Fair-usage budget limit exceeded (${policy.maxBudgetPerWindow}/${policy.windowMs}ms)`,
       };
     }
-
-    bucket.requests += 1;
-    bucket.budgetUsed += cost;
-    return {
-      allowed: true,
-      remainingRequests: Math.max(0, policy.maxRequests - bucket.requests),
-    };
+    list.push({ t: nowMs, cost: safeCost });
+    this.persist();
+    return { allowed: true, remainingRequests: Math.max(0, policy.maxRequests - list.length) };
   }
 }

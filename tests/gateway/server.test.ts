@@ -118,6 +118,12 @@ describe('gateway/server', () => {
     const unauthAudit = await fetch(`${gwUrl}/api/audit`);
     expect(unauthAudit.status).toBe(401);
 
+    // Generate an audit entry owned by bot-1 (per-agent isolation: only own entries are returned)
+    await fetch(`${gwUrl}/v1/evaluate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok-123' },
+      body: JSON.stringify({ tool: 'ping', args: {} }),
+    });
     const authAudit = await fetch(`${gwUrl}/api/audit`, {
       headers: { Authorization: 'Bearer tok-123' },
     });
@@ -125,5 +131,6 @@ describe('gateway/server', () => {
     const data = (await authAudit.json()) as { verification: { valid: boolean }; entries: unknown[] };
     expect(data.verification.valid).toBe(true);
     expect(data.entries.length).toBeGreaterThanOrEqual(1);
+    expect((data.entries as Array<{ agentId: string }>).every((e) => e.agentId === 'bot-1')).toBe(true);
   });
 });

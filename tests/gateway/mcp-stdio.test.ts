@@ -22,7 +22,7 @@ describe('gateway/mcp-stdio', () => {
     const cfg = createDefaultConfig(dir);
     const guard = new FairShieldGuard({
       ...cfg,
-      gateway: { ...cfg.gateway, auditLogPath: join(dir, 'audit.jsonl') },
+      gateway: { ...cfg.gateway, auditLogPath: join(dir, 'audit.jsonl'), agents: [{ agentId: 'stdio-bot', tokenHashSha256: '0'.repeat(64) }] },
     });
 
     const clientIn = new PassThrough();

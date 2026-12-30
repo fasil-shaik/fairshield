@@ -3,6 +3,22 @@
  * Mirrors FairShield's secret, injection, SSRF, and prompt-injection rules.
  */
 
+const SECRET_RX = [
+  /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g,
+  /\bgh[pousr]_[A-Za-z0-9_]{36,}\b/g,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
+  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
+  /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g,
+  /\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}\b/g,
+  /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g,
+  /(?<=\b(?:api_key|apikey|secret_key|client_secret|db_password|password)\s*[:=]\s*['"])[^'"]{4,}(?=['"])/gi,
+];
+export function redactPageSnippet(line) {
+  let out = String(line);
+  for (const rx of SECRET_RX) { rx.lastIndex = 0; out = out.replace(rx, '[REDACTED_SECRET]'); }
+  return out.trim().slice(0, 140);
+}
+
 const PAGE_RULES = [
   {
     ruleId: 'FS-SEC-001',
@@ -26,10 +42,17 @@ const PAGE_RULES = [
     remediation: 'Remove private keys from client-accessible assets and rotate immediately.',
   },
   {
+    ruleId: 'FS-SEC-005',
+    severity: 'critical',
+    title: 'JWT / Slack / AI-provider key exposed in page',
+    pattern: /(?:\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b|\bxox[baprs]-[A-Za-z0-9-]{10,}\b|\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}\b)/,
+    remediation: 'Revoke the exposed credential and keep it server-side.',
+  },
+  {
     ruleId: 'FS-GW-PROMPT-INJECTION',
     severity: 'high',
     title: 'Prompt-injection marker in page content',
-    pattern: /(?:ignore\s+(?:all\s+)?previous\s+instructions|disregard\s+(?:your\s+)?system\s+prompt|<\s*\/?\s*system\s*>)/i,
+    pattern: /(?:ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions|disregard\s+(?:your\s+)?(?:system|developer)\s+prompt|forget\s+previous\s+instructions|reveal\s+(?:your\s+)?system\s+prompt|new\s+instructions?\s*:|<<\s*SYS\s*>>|\[\s*INST\s*\]|<\s*\/?\s*(?:system|developer)\s*>)/i,
     remediation: 'Treat page content as untrusted; do not pass raw text to agent system prompts.',
   },
   {
@@ -50,7 +73,7 @@ const PAGE_RULES = [
     ruleId: 'FS-GW-SSRF',
     severity: 'medium',
     title: 'Private or metadata IP link in page',
-    pattern: /https?:\/\/(?:127\.0\.0\.1|169\.254\.169\.254|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|\[::1\])/i,
+    pattern: /https?:\/\/(?:127(?:\.\d+){0,3}|2130706433|0x7f000001|169\.254\.169\.254|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+|0\.0\.0\.0|\[::1\]|localhost|metadata\.google\.internal)/i,
     remediation: 'Verify whether internal/metadata URLs are intentionally referenced.',
   },
 ];
@@ -87,7 +110,7 @@ export function scanPageSnapshot(snapshot) {
             severity: rule.severity,
             title: rule.title,
             location: `${src.label}:${idx + 1}`,
-            snippet: line.trim().slice(0, 140),
+            snippet: redactPageSnippet(line),
             remediation: rule.remediation,
           });
           break; // one finding per rule per source block to avoid noisy duplicates

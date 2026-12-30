@@ -42,7 +42,7 @@ describe('gateway/mcp-pinning and semantic guardrails', () => {
     const cfg = createDefaultConfig(dir);
     const guard = new FairShieldGuard({
       ...cfg,
-      gateway: { ...cfg.gateway, auditLogPath: join(dir, 'audit.jsonl') },
+      gateway: { ...cfg.gateway, auditLogPath: join(dir, 'audit.jsonl'), agents: [{ agentId: 'bot', tokenHashSha256: '0'.repeat(64) }] },
     });
 
     // Deterministic deny cannot be overridden even if semantic evaluator returns block: false

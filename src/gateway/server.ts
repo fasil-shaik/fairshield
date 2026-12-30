@@ -74,7 +74,9 @@ export async function startGatewayServer(config: FairShieldConfig): Promise<Star
             .filter((l) => l.trim().length > 0)
             .map((l) => JSON.parse(l) as AuditEvent)
         : [];
-      sendJson(res, 200, { verification: verifyAuditLog(logPath), entries });
+      // Per-agent isolation: an agent only ever sees its own audit entries.
+      const own = entries.filter((e) => e.agentId === agent.agentId);
+      sendJson(res, 200, { verification: verifyAuditLog(logPath), entries: own });
       return;
     }
 
@@ -148,6 +150,8 @@ export async function startGatewayServer(config: FairShieldConfig): Promise<Star
             ...(upstream.headers ?? {}),
           },
           body: JSON.stringify(forwardBody),
+          redirect: 'error',
+          signal: AbortSignal.timeout(10_000),
         });
         const upJson = (await upRes.json()) as unknown;
         const respVerdict = guard.evaluateResponse({

@@ -45,4 +45,12 @@ export const SECRETS_RULES: readonly RegexRuleSpec[] = [
     owasp: 'A07:2021',
     remediation: 'Replace literal credentials with environment variable lookups or a secret vault.',
   },
+
+  { ruleId: 'FS-SEC-005', pack: 'secrets', severity: 'critical', title: 'JWT exposed', message: 'Hardcoded JSON Web Token detected.', pattern: /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/, cwe: 'CWE-798', owasp: 'A07:2021', remediation: 'Revoke/rotate the token and load it from a secrets manager.' },
+  { ruleId: 'FS-SEC-006', pack: 'secrets', severity: 'critical', title: 'Slack token exposed', message: 'Hardcoded Slack token detected.', pattern: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/, cwe: 'CWE-798', owasp: 'A07:2021', remediation: 'Revoke the Slack token and store it in CI secrets.' },
+  { ruleId: 'FS-SEC-007', pack: 'secrets', severity: 'critical', title: 'AI provider API key exposed', message: 'Hardcoded OpenAI/Anthropic-style API key detected.', pattern: /\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}\b/, cwe: 'CWE-798', owasp: 'A07:2021', remediation: 'Revoke the API key and inject it via environment variables.' },
+  { ruleId: 'FS-SEC-008', pack: 'secrets', severity: 'critical', title: 'Stripe secret key exposed', message: 'Hardcoded Stripe secret/restricted key detected.', pattern: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/, cwe: 'CWE-798', owasp: 'A07:2021', remediation: 'Roll the Stripe key immediately and use a secrets manager.' },
+  { ruleId: 'FS-SEC-009', pack: 'secrets', severity: 'high', title: 'Google API key exposed', message: 'Hardcoded Google API key detected.', pattern: /\bAIza[0-9A-Za-z_-]{35}\b/, cwe: 'CWE-798', owasp: 'A07:2021', remediation: 'Restrict/rotate the Google API key and load it from environment variables.' },
+  { ruleId: 'FS-SEC-010', pack: 'secrets', severity: 'critical', title: 'Package registry token exposed', message: 'Hardcoded npm/PyPI/GitLab token detected.', pattern: /\b(?:npm_[A-Za-z0-9]{36}|pypi-[A-Za-z0-9_-]{20,}|glpat-[A-Za-z0-9_-]{20,})\b/, cwe: 'CWE-798', owasp: 'A07:2021', remediation: 'Revoke the registry token and use CI secret storage.' },
+  { ruleId: 'FS-SEC-011', pack: 'secrets', severity: 'high', title: 'Credential embedded in URL', message: 'URL contains an embedded password.', pattern: /https?:\/\/[^:/@\s]+:[^@/\s]+@/, cwe: 'CWE-798', owasp: 'A07:2021', remediation: 'Remove credentials from URLs; use headers or a secrets manager.' },
 ];
