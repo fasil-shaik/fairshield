@@ -543,22 +543,37 @@ function isValidImageDataUri(s: string): boolean {
   }
   if (buf.length > 7_500_000) return false;
   if (fmt === 'png') {
-    if (buf.length < 8 || buf[0] !== 0x89 || buf[1] !== 0x50 || buf[2] !== 0x4e || buf[3] !== 0x47) return false;
+    if (buf.length < 16 || buf[0] !== 0x89 || buf[1] !== 0x50 || buf[2] !== 0x4e || buf[3] !== 0x47) return false;
     const iend = buf.indexOf(Buffer.from([0x49, 0x45, 0x4e, 0x44]));
-    if (iend !== -1 && buf.length - (iend + 8) > 64) return false;
+    if (iend === -1 || buf.length - (iend + 8) > 64) return false;
+    // Reject PNGs carrying large tEXt/zTXt/iTXt steganography chunks (> 128 bytes)
+    for (const marker of ['tEXt', 'zTXt', 'iTXt']) {
+      const idx = buf.indexOf(Buffer.from(marker, 'ascii'));
+      if (idx >= 4) {
+        const chunkLen = buf.readUInt32BE(idx - 4);
+        if (chunkLen > 128) return false;
+      }
+    }
     return true;
   }
   if (fmt === 'jpeg' || fmt === 'jpg') {
     if (buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8 || buf[2] !== 0xff) return false;
     const eoi = buf.lastIndexOf(Buffer.from([0xff, 0xd9]));
-    if (eoi !== -1 && buf.length - (eoi + 2) > 64) return false;
+    if (eoi === -1 || buf.length - (eoi + 2) > 64) return false;
     return true;
   }
   if (fmt === 'gif') {
-    return buf.length >= 6 && buf.subarray(0, 4).toString('ascii') === 'GIF8';
+    if (buf.length < 7 || buf.subarray(0, 4).toString('ascii') !== 'GIF8') return false;
+    const trailer = buf.lastIndexOf(0x3b);
+    if (trailer === -1 || buf.length - (trailer + 1) > 64) return false;
+    return true;
   }
   if (fmt === 'webp') {
-    return buf.length >= 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP';
+    if (buf.length < 12 || buf.subarray(0, 4).toString('ascii') !== 'RIFF' || buf.subarray(8, 12).toString('ascii') !== 'WEBP') {
+      return false;
+    }
+    const declaredSize = buf.readUInt32LE(4) + 8;
+    return Math.abs(buf.length - declaredSize) <= 64;
   }
   return false;
 }

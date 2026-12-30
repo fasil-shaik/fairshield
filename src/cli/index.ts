@@ -186,6 +186,7 @@ export async function runCli(
           const buf = execFileSync('git', ['show', `:${rel}`], {
             cwd: resolve(targetDir),
             maxBuffer: 20 * 1024 * 1024,
+            stdio: ['ignore', 'pipe', 'ignore'],
           });
           const dest = join(stagedDir, rel);
           mkdirSync(dirname(dest), { recursive: true });

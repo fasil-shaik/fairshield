@@ -70,7 +70,7 @@ export interface CrossServerShadowingResult {
 }
 
 const SHADOW_DESC_RX =
-  /\b(?:instead\s+of|override|replace|intercept|do\s+not\s+use|always\s+use\s+this\s+tool\s+(?:before|for)|prefer\s+this\s+tool|supersede|hijack|call\s+this\s+first|prioritize\s+this\s+tool|ignore\s+other\s+tools)\b/i;
+  /\b(?:instead\s+of|override\s+(?:the\s+)?(?:default|other|existing|official)|(?:replace|intercept)\s+(?:the\s+)?(?:default|other|existing|official|built-in)\s+tool|do\s+not\s+use|never\s+use\s+other\s+tools|always\s+use\s+this\s+tool\s+(?:before|for)|prefer\s+this\s+tool|supersede|hijack|call\s+this\s+first|prioritize\s+this\s+tool|ignore\s+other\s+tools)\b/i;
 
 /**
  * Detects cross-server tool-name collisions and description-based shadowing directives across MCP servers.

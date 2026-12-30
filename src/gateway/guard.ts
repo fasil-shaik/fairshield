@@ -503,7 +503,16 @@ export class FairShieldGuard {
     const entry = this.pendingApprovals.get(approvalId);
     if (!entry) return false;
     this.pendingApprovals.delete(approvalId);
-    if (entry.expiresAtMs <= Date.now()) return false;
+    const now = Date.now();
+    if (entry.expiresAtMs <= now) return false;
+    for (const [k, v] of this.approvedIds.entries()) {
+      if (v.expiresAtMs <= now) this.approvedIds.delete(k);
+    }
+    while (this.approvedIds.size >= 1000) {
+      const oldest = this.approvedIds.keys().next().value;
+      if (!oldest) break;
+      this.approvedIds.delete(oldest);
+    }
     this.approvedIds.set(approvalId, { bindingHash: entry.bindingHash, expiresAtMs: entry.expiresAtMs });
     return true;
   }

@@ -18,7 +18,7 @@ how each change was proved, what I left alone, and the decisions taken.
 ```bash
 npm ci
 npm run typecheck
-npm test          # 82 tests, 15 files
+npm test          # 94 tests, 18 files
 npm run build
 node dist/cli/index.js scan . --format console   # self-scan: exit 0
 ```
@@ -335,3 +335,15 @@ detectors (not a sandbox), synchronous library SSRF cannot resolve DNS,
 DNS-rebinding TOCTOU inside fetching tools, per-process rate limits, and an
 attacker who can rewrite both audit files (plus the HMAC key, if set) can
 forge history — ship logs off-box.
+
+---
+
+## Phase 3 & Adoption Hardening
+
+- **SBOM & License Scan (`fairshield sbom`, `scan --licenses`):** CycloneDX 1.5 JSON SBOM supporting `package-lock.json`, `package.json`, `pnpm-lock.yaml`, `yarn.lock` (v1 & Berry), `requirements.txt` (extras, PEP 508 markers, `-e` editable & direct URLs), and `go.mod`. Per-file `FS-LIC-003` missing-license summaries and `LGPL` (`low`) / `GPL`/`AGPL` (`medium`) license checks.
+- **Terraform & Helm IaC (`FS-IAC-001`–`005`):** Comment-stripped `.tf` parsing for inline `ingress { ... }`, standalone `aws_security_group_rule` / `aws_vpc_security_group_ingress_rule` (`cidr_ipv4`/`cidr_ipv6`), and `variable` defaults (resolving `var.<name>`), ignoring `egress`.
+- **Git History & Staged Pre-Commit (`--git-history`, `--staged`, `fairshield hook install`):** Scans `git log --all -p` (diffs + commit messages); `--staged` extracts exact `git show :file` index blobs and fails cleanly outside git repos.
+- **Human Approval Gate (`requireApprovalTools`, `/v1/approvals`):** Strictly validated in `fairshield.config.json`, SHA-256 bound to canonical `(agentId, tool, args)`, TTL-expiring, capped at 1000 pending/approved entries, with redacted `args` shown to admins.
+- **Exfiltration & Runtime MCP Shadowing:** `detectDataExfiltration` aggregates split-arg payloads and validates full PNG/JPEG/GIF/WebP magic bytes + trailer/chunk sizes without any mime-hint bypass; `tools/list` shadowing is checked across all cached upstreams and in `mcp-stdio`.
+- **Opt-in AI Advisory Layer (`--ai`, `analyzeToolPoisoningWithAi`, `analyzeResponseInjectionWithAi`):** Supports local Ollama or BYO OpenAI-compatible API key; suggests fixes only (never auto-fixes, never overrides deterministic `deny`), with secret redaction before prompts leave the machine.
+- **Webhooks & npm Readiness:** Slack/Discord `alertWebhookUrl` / `--webhook`, and `npm pack --dry-run` verified (`package.json` `0.2.1`).

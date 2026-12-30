@@ -9,6 +9,7 @@ export interface SbomComponent {
   readonly purl: string;
   readonly scope: 'required' | 'optional';
   readonly sourceFile?: string;
+  readonly externalReferences?: readonly { readonly type: 'distribution'; readonly url: string }[];
   readonly licenses?: readonly { readonly license: { readonly id: string } }[];
 }
 
@@ -169,29 +170,32 @@ export function generateCycloneDxSbom(targetDir: string): CycloneDxSbom {
         const noMarker = noComment.split(';')[0]?.trim() ?? '';
         if (!noMarker) continue;
 
-        if (/^-e\s+/i.test(rawLine.trim())) {
+        if (/^-e\s+/i.test(noMarker)) {
+          const editableTarget = noMarker.replace(/^-e\s+/i, '').trim();
           const eggMatch = /#egg=([A-Za-z0-9_.-]+)/i.exec(rawLine);
-          if (eggMatch?.[1]) {
-            const name = eggMatch[1];
-            if (!seen.has(`pypi:${name}@editable`)) {
-              seen.add(`pypi:${name}@editable`);
-              components.push({
-                type: 'library',
-                name,
-                version: '0.0.0',
-                purl: `pkg:pypi/${name.toLowerCase()}`,
-                scope: 'required',
-                sourceFile: 'requirements.txt',
-              });
-            }
+          const name =
+            eggMatch?.[1] ??
+            (editableTarget.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || 'local-editable').replace(/^\.$/, 'local-editable');
+          if (!seen.has(`pypi:${name}@editable`)) {
+            seen.add(`pypi:${name}@editable`);
+            components.push({
+              type: 'library',
+              name,
+              version: '0.0.0',
+              purl: `pkg:pypi/${name.toLowerCase()}`,
+              scope: 'required',
+              sourceFile: 'requirements.txt',
+              externalReferences: [{ type: 'distribution', url: editableTarget }],
+            });
           }
           continue;
         }
         if (noMarker.startsWith('-')) continue;
 
-        const directUrl = /^([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?\s*@\s*https?:\/\//i.exec(noMarker);
-        if (directUrl?.[1]) {
+        const directUrl = /^([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?\s*@\s*(https?:\/\/\S+)/i.exec(noMarker);
+        if (directUrl?.[1] && directUrl[2]) {
           const name = directUrl[1];
+          const url = directUrl[2];
           if (!seen.has(`pypi:${name}@url`)) {
             seen.add(`pypi:${name}@url`);
             components.push({
@@ -201,6 +205,7 @@ export function generateCycloneDxSbom(targetDir: string): CycloneDxSbom {
               purl: `pkg:pypi/${name.toLowerCase()}`,
               scope: 'required',
               sourceFile: 'requirements.txt',
+              externalReferences: [{ type: 'distribution', url }],
             });
           }
           continue;
@@ -244,6 +249,7 @@ export function generateCycloneDxSbom(targetDir: string): CycloneDxSbom {
               version,
               purl: `pkg:golang/${name}@${version}`,
               scope: 'required',
+              sourceFile: 'go.mod',
             });
           }
         }

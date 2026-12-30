@@ -142,8 +142,59 @@ export function scanTerraformFile(file: WalkedFile): Finding[] {
     .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\r\n]/g, ' '))
     .replace(/(^|\s)(?:#|\/\/).*$/gm, '$1');
 
+  // 1. Variable defaults (any variable name) for 0.0.0.0/0 or ::/0
+  const openIpv4Vars = new Set<string>();
+  const openIpv6Vars = new Set<string>();
+  const varRx = /\bvariable\s+"([^"]+)"\s*\{[^}]*\}/gi;
+  let match: RegExpExecArray | null;
+  while ((match = varRx.exec(stripped)) !== null) {
+    const varName = match[1]!;
+    const block = match[0];
+    const startLine = stripped.slice(0, match.index).split(/\r?\n/).length;
+    if (/\bdefault\s*=\s*(?:\[[\s\S]*?)?["']0\.0\.0\.0\/0["']/i.test(block)) {
+      openIpv4Vars.add(varName);
+      findings.push({
+        ruleId: 'FS-IAC-001',
+        pack: 'infra-manifests',
+        severity: 'medium',
+        title: `Terraform variable "${varName}" defaults to 0.0.0.0/0`,
+        message: 'Variable default permits unrestricted 0.0.0.0/0 access.',
+        file: file.relativePath,
+        line: startLine,
+        cwe: 'CWE-284',
+        owasp: 'A01:2021',
+        remediation: 'Remove 0.0.0.0/0 from the default or require callers to pass explicit CIDRs.',
+      });
+    }
+    if (/\bdefault\s*=\s*(?:\[[\s\S]*?)?["']::\/0["']/i.test(block)) {
+      openIpv6Vars.add(varName);
+      findings.push({
+        ruleId: 'FS-IAC-004',
+        pack: 'infra-manifests',
+        severity: 'medium',
+        title: `Terraform variable "${varName}" defaults to ::/0`,
+        message: 'Variable default permits unrestricted IPv6 ::/0 access.',
+        file: file.relativePath,
+        line: startLine,
+        cwe: 'CWE-284',
+        owasp: 'A01:2021',
+        remediation: 'Remove ::/0 from the default or require callers to pass explicit IPv6 CIDRs.',
+      });
+    }
+  }
+
   const checkBlock = (block: string, startLine: number) => {
+    const v4Ref = /\bvar\.([A-Za-z0-9_-]+)/g;
+    let usesOpenV4Var = false;
+    let usesOpenV6Var = false;
+    let vm: RegExpExecArray | null;
+    while ((vm = v4Ref.exec(block)) !== null) {
+      if (openIpv4Vars.has(vm[1]!)) usesOpenV4Var = true;
+      if (openIpv6Vars.has(vm[1]!)) usesOpenV6Var = true;
+    }
+
     if (
+      usesOpenV4Var ||
       /cidr_blocks\s*=\s*\[[\s\S]*?["']0\.0\.0\.0\/0["']/i.test(block) ||
       /cidr_ipv4\s*=\s*["']0\.0\.0\.0\/0["']/i.test(block)
     ) {
@@ -161,6 +212,7 @@ export function scanTerraformFile(file: WalkedFile): Finding[] {
       });
     }
     if (
+      usesOpenV6Var ||
       /ipv6_cidr_blocks\s*=\s*\[[\s\S]*?["']::\/0["']/i.test(block) ||
       /cidr_ipv6\s*=\s*["']::\/0["']/i.test(block)
     ) {
@@ -179,15 +231,14 @@ export function scanTerraformFile(file: WalkedFile): Finding[] {
     }
   };
 
-  // 1. Inline ingress { ... } blocks
+  // 2. Inline ingress { ... } blocks
   const ingressRx = /\bingress\s*\{[\s\S]*?\}/g;
-  let match: RegExpExecArray | null;
   while ((match = ingressRx.exec(stripped)) !== null) {
     const startLine = stripped.slice(0, match.index).split(/\r?\n/).length;
     checkBlock(match[0], startLine);
   }
 
-  // 2. Standalone resource "aws_security_group_rule" / "aws_vpc_security_group_ingress_rule"
+  // 3. Standalone resource "aws_security_group_rule" / "aws_vpc_security_group_ingress_rule"
   const standaloneRx = /\bresource\s+"(aws_security_group_rule|aws_vpc_security_group_ingress_rule)"\s+"[^"]+"\s*\{[\s\S]*?\n\}/g;
   while ((match = standaloneRx.exec(stripped)) !== null) {
     const block = match[0];
@@ -197,27 +248,6 @@ export function scanTerraformFile(file: WalkedFile): Finding[] {
     }
     const startLine = stripped.slice(0, match.index).split(/\r?\n/).length;
     checkBlock(block, startLine);
-  }
-
-  // 3. Insecure variable defaults for CIDR / ingress variables
-  const varRx = /\bvariable\s+"([^"]*(?:cidr|ingress|allowed)[^"]*)"\s*\{[^}]*\}/gi;
-  while ((match = varRx.exec(stripped)) !== null) {
-    const block = match[0];
-    const startLine = stripped.slice(0, match.index).split(/\r?\n/).length;
-    if (/\bdefault\s*=\s*(?:\[[\s\S]*?)?["']0\.0\.0\.0\/0["']/i.test(block)) {
-      findings.push({
-        ruleId: 'FS-IAC-001',
-        pack: 'infra-manifests',
-        severity: 'medium',
-        title: `Terraform variable "${match[1]}" defaults to 0.0.0.0/0`,
-        message: 'Variable default permits unrestricted 0.0.0.0/0 access.',
-        file: file.relativePath,
-        line: startLine,
-        cwe: 'CWE-284',
-        owasp: 'A01:2021',
-        remediation: 'Remove 0.0.0.0/0 from the default or require callers to pass explicit CIDRs.',
-      });
-    }
   }
 
   return findings;
