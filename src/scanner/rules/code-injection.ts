@@ -18,7 +18,7 @@ export const CODE_INJECTION_RULES: readonly RegexRuleSpec[] = [
     severity: 'high',
     title: 'Potential SQL injection via string concatenation',
     message: 'SQL query appears to be built with string concatenation or interpolation.',
-    pattern: /["'`](?:SELECT\s+[^"'`]+\bFROM\b|INSERT\s+INTO\b|UPDATE\s+\w+\s+SET\b|DELETE\s+FROM\b)[^"'`]*["'`]\s*\+|`(?:SELECT\s+[^`]+\bFROM\b|INSERT\s+INTO\b|UPDATE\s+\w+\s+SET\b|DELETE\s+FROM\b)[^`]*\$\{[^}]+\}[^`]*`/i,
+    pattern: /"(?:SELECT\s+[^"\n]+\bFROM\b|INSERT\s+INTO\b|UPDATE\s+\w+\s+SET\b|DELETE\s+FROM\b)[^"\n]*"\s*\+|'(?:SELECT\s+[^'\n]+\bFROM\b|INSERT\s+INTO\b|UPDATE\s+\w+\s+SET\b|DELETE\s+FROM\b)[^'\n]*'\s*\+|`(?:SELECT\s+[^`\n]+\bFROM\b|INSERT\s+INTO\b|UPDATE\s+\w+\s+SET\b|DELETE\s+FROM\b)[^`]*\$\{[^}]+\}[^`]*`/i,
     fileFilter: (p: string) => isCodeFile(p) && !isTestPath(p),
     cwe: 'CWE-89',
     owasp: 'A03:2021',

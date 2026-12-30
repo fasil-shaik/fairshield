@@ -158,4 +158,16 @@ describe('scanner/universal-polyglot (PHP, Java, Shell, Ruby, Go, Rust, C/C++, r
     const res = await scanPath(dir);
     expect(res.findings).toHaveLength(0);
   });
+
+  it('FS-INJ-001 detects SQL concatenation with embedded single quotes and ignores parameterized queries', async () => {
+    writeFileSync(
+      join(dir, 'SqlTest.java'),
+      'String bad = "SELECT * FROM accounts WHERE owner=\'" + owner + "\' AND active=1";\n' +
+        'String safe = "SELECT * FROM accounts WHERE owner=? AND active=1";\n',
+    );
+    const res = await scanPath(dir);
+    const sqli = res.findings.filter((f) => f.ruleId === 'FS-INJ-001');
+    expect(sqli).toHaveLength(1);
+    expect(sqli[0]?.line).toBe(1);
+  });
 });
