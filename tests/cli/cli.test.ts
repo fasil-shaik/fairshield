@@ -95,8 +95,12 @@ describe('cli', () => {
   });
 
   it('runs CLI when invoked through a symlink/junction (npx entrypoint regression)', () => {
+    const distCli = resolve('dist', 'cli', 'index.js');
+    if (!existsSync(distCli)) {
+      execFileSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['run', 'build'], { stdio: 'ignore' });
+    }
     const linkedDist = join(dir, 'linked-dist');
-    symlinkSync(resolve('dist'), linkedDist, 'junction');
+    symlinkSync(resolve('dist'), linkedDist, process.platform === 'win32' ? 'junction' : 'dir');
     const cliViaLink = join(linkedDist, 'cli', 'index.js');
 
     const helpOut = execFileSync(process.execPath, [cliViaLink, '--help'], { encoding: 'utf8' });
