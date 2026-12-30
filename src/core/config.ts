@@ -97,7 +97,7 @@ export function validateConfig(cfg: FairShieldConfig): FairShieldConfig {
   if (!isRecord(scanner)) fail('scanner must be an object');
   if (!isRecord(gateway)) fail('gateway must be an object');
   checkKeys(scanner, ['enabledPacks', 'maxFileSizeBytes', 'ignorePatterns', 'failOnSeverity'], 'scanner');
-  checkKeys(gateway, ['port', 'host', 'allowedRoots', 'blockPathTraversal', 'blockDangerousCommands', 'blockSSRF', 'redactSecrets', 'promptInjectionAction', 'rateLimit', 'agents', 'allowUnknownAgents', 'upstreams', 'auditLogPath', 'mcpToolPins', 'semanticCheck', 'upstreamTimeoutMs', 'maxUpstreamResponseBytes', 'maxMcpLineBytes'], 'gateway');
+  checkKeys(gateway, ['port', 'host', 'allowedRoots', 'blockPathTraversal', 'blockDangerousCommands', 'blockSSRF', 'redactSecrets', 'promptInjectionAction', 'rateLimit', 'agents', 'allowUnknownAgents', 'upstreams', 'auditLogPath', 'requireApprovalTools', 'approvalTtlMs', 'mcpToolPins', 'semanticCheck', 'upstreamTimeoutMs', 'maxUpstreamResponseBytes', 'maxMcpLineBytes'], 'gateway');
 
   if (!Array.isArray(scanner['enabledPacks']) || scanner['enabledPacks'].length === 0 ||
       scanner['enabledPacks'].some((p) => !PACKS.includes(p as RulePackId))) {
@@ -124,6 +124,12 @@ export function validateConfig(cfg: FairShieldConfig): FairShieldConfig {
   if (!['deny', 'redact', 'warn'].includes(gateway['promptInjectionAction'] as string)) {
     fail('gateway.promptInjectionAction must be deny, redact, or warn');
   }
+  if (gateway['requireApprovalTools'] !== undefined) {
+    stringArray(gateway['requireApprovalTools'], 'gateway.requireApprovalTools');
+  }
+  if (gateway['approvalTtlMs'] !== undefined) {
+    posInt(gateway['approvalTtlMs'], 'gateway.approvalTtlMs', 86_400_000);
+  }
   validateRateLimit(gateway['rateLimit'], 'gateway.rateLimit');
 
   if (!Array.isArray(gateway['agents'])) fail('gateway.agents must be an array');
@@ -131,7 +137,7 @@ export function validateConfig(cfg: FairShieldConfig): FairShieldConfig {
   for (const [i, agent] of (gateway['agents'] as unknown[]).entries()) {
     const where = `gateway.agents[${i}]`;
     if (!isRecord(agent)) fail(`${where} must be an object`);
-    checkKeys(agent, ['agentId', 'tokenHashSha256', 'role', 'allowedTools', 'deniedTools', 'rateLimit'], where);
+    checkKeys(agent, ['agentId', 'tokenHashSha256', 'role', 'allowedTools', 'deniedTools', 'requireApprovalTools', 'rateLimit'], where);
     if (agent['role'] !== undefined && agent['role'] !== 'admin' && agent['role'] !== 'agent') {
       fail(`${where}.role must be "admin" or "agent"`);
     }
@@ -143,6 +149,7 @@ export function validateConfig(cfg: FairShieldConfig): FairShieldConfig {
     }
     if (agent['allowedTools'] !== undefined) stringArray(agent['allowedTools'], `${where}.allowedTools`);
     if (agent['deniedTools'] !== undefined) stringArray(agent['deniedTools'], `${where}.deniedTools`);
+    if (agent['requireApprovalTools'] !== undefined) stringArray(agent['requireApprovalTools'], `${where}.requireApprovalTools`);
     if (agent['rateLimit'] !== undefined) validateRateLimit(agent['rateLimit'], `${where}.rateLimit`);
   }
 

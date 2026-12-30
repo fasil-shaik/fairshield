@@ -1,5 +1,6 @@
 import type { Finding } from '../../core/types.js';
 import { redactSnippet } from '../../core/secrets.js';
+import { detectCrossServerShadowing, type McpToolDefinition, type ServerToolsEntry } from '../../gateway/mcp-pinning.js';
 import type { WalkedFile } from '../walker.js';
 
 const SHELL_COMMANDS = new Set(['bash', 'sh', 'zsh', 'cmd', 'cmd.exe', 'powershell', 'pwsh']);
@@ -19,9 +20,11 @@ export function scanAiMcpFile(file: WalkedFile): Finding[] {
       const servers = parsed['mcpServers'];
       const lines = file.content.split(/\r?\n/);
       if (servers && typeof servers === 'object') {
+        const serverToolEntries: ServerToolsEntry[] = [];
         for (const [name, cfg] of Object.entries(servers as Record<string, unknown>)) {
           if (!cfg || typeof cfg !== 'object') continue;
-          const cmd = String((cfg as Record<string, unknown>)['command'] ?? '').toLowerCase();
+          const cfgObj = cfg as Record<string, unknown>;
+          const cmd = String(cfgObj['command'] ?? '').toLowerCase();
           const baseCmd = cmd.split(/[/\\]/).pop() ?? '';
           if (SHELL_COMMANDS.has(baseCmd)) {
             const lineIdx = lines.findIndex((l) => l.includes(`"${name}"`));
@@ -37,6 +40,43 @@ export function scanAiMcpFile(file: WalkedFile): Finding[] {
               cwe: 'CWE-250',
               owasp: 'LLM06:2025',
               remediation: 'Wrap capabilities in a scoped, least-privilege MCP server or route calls through FairShieldGuard.',
+            });
+          }
+          if (Array.isArray(cfgObj['tools'])) {
+            serverToolEntries.push({
+              server: name,
+              tools: cfgObj['tools'] as McpToolDefinition[],
+            });
+          }
+        }
+        if (serverToolEntries.length > 0) {
+          const shadow = detectCrossServerShadowing(serverToolEntries);
+          for (const col of shadow.collisions) {
+            findings.push({
+              ruleId: 'FS-MCP-004',
+              pack: 'ai-mcp',
+              severity: 'high',
+              title: `Cross-server MCP tool collision ("${col.tool}")`,
+              message: `Tool "${col.tool}" is declared by multiple MCP servers (${col.servers.join(', ')}), risking tool shadowing.`,
+              file: file.relativePath,
+              line: 1,
+              cwe: 'CWE-74',
+              owasp: 'LLM01:2025',
+              remediation: 'Namespace tool names per server or remove duplicate untrusted servers.',
+            });
+          }
+          for (const ds of shadow.descriptionShadows) {
+            findings.push({
+              ruleId: 'FS-MCP-004',
+              pack: 'ai-mcp',
+              severity: 'critical',
+              title: `MCP tool description shadowing ("${ds.tool}")`,
+              message: ds.reason,
+              file: file.relativePath,
+              line: 1,
+              cwe: 'CWE-74',
+              owasp: 'LLM01:2025',
+              remediation: 'Remove instruction-hijacking directives from MCP tool descriptions and pin tool schemas.',
             });
           }
         }

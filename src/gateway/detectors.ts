@@ -530,8 +530,8 @@ export function detectPromptInjectionInPayload(payload: unknown): { sanitized: u
 }
 
 /**
- * Detects potential data exfiltration: large encoded blobs (base64/hex >= 512 chars)
- * or sensitive file/credential markers paired with an outbound HTTP(S) URL.
+ * Detects potential data exfiltration: large encoded blobs (base64/hex >= 256 chars,
+ * including multiline/whitespace-chunked) or sensitive credential markers paired with an outbound URL.
  */
 export function detectDataExfiltration(args: Record<string, unknown>): string | null {
   const strings = collectStrings(args);
@@ -539,10 +539,11 @@ export function detectDataExfiltration(args: Record<string, unknown>): string | 
   if (!hasOutboundUrl) return null;
 
   for (const s of strings) {
-    if (/[A-Za-z0-9+/]{512,}={0,2}/.test(s) || /\b[0-9a-f]{512,}\b/i.test(s)) {
+    const compact = s.replace(/\s+/g, '');
+    if (/^[A-Za-z0-9+/]{256,}={0,2}$/.test(compact) || /[A-Za-z0-9+/]{512,}={0,2}/.test(compact) || /\b[0-9a-f]{256,}\b/i.test(compact)) {
       return 'Potential data exfiltration blocked: large encoded payload sent with outbound URL';
     }
-    if (/(?:\/etc\/shadow|~\/\.ssh\/id_rsa|\.env\b|BEGIN (?:RSA|OPENSSH) PRIVATE KEY)/i.test(s)) {
+    if (/(?:\/etc\/shadow|~\/\.ssh\/id_rsa|BEGIN (?:RSA|OPENSSH|EC|PGP) PRIVATE KEY)/i.test(s)) {
       return 'Potential data exfiltration blocked: sensitive credential reference sent with outbound URL';
     }
   }

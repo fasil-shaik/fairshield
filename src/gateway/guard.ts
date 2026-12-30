@@ -5,7 +5,7 @@ import type {
   ToolCallRequest,
   ToolResponseCheck,
 } from '../core/types.js';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { HashChainedAuditLog } from './audit-log.js';
 import {
@@ -44,8 +44,8 @@ export class FairShieldGuard {
   private authFailureWindowCount = 0;
   private authFailuresDropped = 0;
   private readonly auditLog: HashChainedAuditLog;
-  private readonly pendingApprovals = new Set<string>();
-  private readonly approvedIds = new Set<string>();
+  private readonly pendingApprovals = new Map<string, { bindingHash: string; expiresAtMs: number; agentId: string; tool: string }>();
+  private readonly approvedIds = new Map<string, { bindingHash: string; expiresAtMs: number }>();
 
   constructor(
     private readonly config: FairShieldConfig,
@@ -198,11 +198,25 @@ export class FairShieldGuard {
 
     const approvalTools = agentPolicy?.requireApprovalTools ?? gw.requireApprovalTools ?? [];
     if (approvalTools.includes(req.tool)) {
-      if (req.approvalId && this.approvedIds.has(req.approvalId)) {
-        this.approvedIds.delete(req.approvalId);
+      const now = Date.now();
+      const bindingHash = createHash('sha256')
+        .update(JSON.stringify({ agentId: req.agentId, tool: req.tool, args: req.args }))
+        .digest('hex');
+      const approved = req.approvalId ? this.approvedIds.get(req.approvalId) : undefined;
+      if (approved && approved.bindingHash === bindingHash && approved.expiresAtMs > now) {
+        this.approvedIds.delete(req.approvalId!);
       } else {
+        if (req.approvalId && approved && approved.expiresAtMs <= now) {
+          this.approvedIds.delete(req.approvalId);
+        }
+        const ttlMs = (gw as { approvalTtlMs?: number }).approvalTtlMs ?? 300_000;
         const approvalId = randomUUID();
-        this.pendingApprovals.add(approvalId);
+        this.pendingApprovals.set(approvalId, {
+          bindingHash,
+          expiresAtMs: now + ttlMs,
+          agentId: req.agentId,
+          tool: req.tool,
+        });
         return finish({
           decision: 'require_approval',
           allowed: false,
@@ -433,9 +447,25 @@ export class FairShieldGuard {
     return this.authFailuresDropped;
   }
 
+  listPendingApprovals(): Array<{ approvalId: string; agentId: string; tool: string; expiresAt: string }> {
+    const now = Date.now();
+    const out: Array<{ approvalId: string; agentId: string; tool: string; expiresAt: string }> = [];
+    for (const [id, entry] of this.pendingApprovals.entries()) {
+      if (entry.expiresAtMs <= now) {
+        this.pendingApprovals.delete(id);
+      } else {
+        out.push({ approvalId: id, agentId: entry.agentId, tool: entry.tool, expiresAt: new Date(entry.expiresAtMs).toISOString() });
+      }
+    }
+    return out;
+  }
+
   approvePendingRequest(approvalId: string): boolean {
-    if (!this.pendingApprovals.delete(approvalId)) return false;
-    this.approvedIds.add(approvalId);
+    const entry = this.pendingApprovals.get(approvalId);
+    if (!entry) return false;
+    this.pendingApprovals.delete(approvalId);
+    if (entry.expiresAtMs <= Date.now()) return false;
+    this.approvedIds.set(approvalId, { bindingHash: entry.bindingHash, expiresAtMs: entry.expiresAtMs });
     return true;
   }
 

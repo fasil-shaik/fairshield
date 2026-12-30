@@ -303,6 +303,29 @@ export async function startGatewayServer(config: FairShieldConfig): Promise<Star
       return;
     }
 
+    if (req.method === 'GET' && pathname === '/v1/approvals') {
+      if (agent.role !== 'admin') {
+        sendJson(res, 403, { error: 'Forbidden: admin role required to list approvals' });
+        return;
+      }
+      sendJson(res, 200, { pending: guard.listPendingApprovals() });
+      return;
+    }
+
+    const approvalMatch = /^\/v1\/approvals\/([a-zA-Z0-9-]+)\/(approve|deny)$/.exec(pathname);
+    if (req.method === 'POST' && approvalMatch) {
+      if (agent.role !== 'admin') {
+        sendJson(res, 403, { error: 'Forbidden: admin role required to decide approvals' });
+        return;
+      }
+      const [, approvalId, action] = approvalMatch;
+      const ok = action === 'approve'
+        ? guard.approvePendingRequest(approvalId!)
+        : guard.denyPendingRequest(approvalId!);
+      sendJson(res, ok ? 200 : 404, ok ? { ok: true, approvalId, action } : { error: 'Approval ID not found or expired' });
+      return;
+    }
+
     let body: Record<string, unknown>;
     try {
       body = await readJsonBody(req);
@@ -315,13 +338,21 @@ export async function startGatewayServer(config: FairShieldConfig): Promise<Star
       const tool = String(body['tool'] ?? '');
       const args = (body['args'] && typeof body['args'] === 'object' ? body['args'] : {}) as Record<string, unknown>;
       const cost = typeof body['cost'] === 'number' ? body['cost'] : 1;
+      const approvalId = typeof body['approvalId'] === 'string' ? body['approvalId'] : undefined;
 
       // Always bind identity to the authenticated Bearer token, ignoring any caller-supplied agentId.
-      const call: ToolCallRequest = { agentId: agent.agentId, tool, args, cost };
+      const call: ToolCallRequest = { agentId: agent.agentId, tool, args, cost, ...(approvalId ? { approvalId } : {}) };
       const verdict = semantic
         ? await guard.evaluateRequestWithSemanticCheck(call, semantic)
         : await guard.evaluateRequestAsync(call);
-      const status = verdict.decision === 'rate_limit' ? 429 : verdict.allowed ? 200 : 403;
+      const status =
+        verdict.decision === 'rate_limit'
+          ? 429
+          : verdict.decision === 'require_approval'
+            ? 202
+            : verdict.allowed
+              ? 200
+              : 403;
       sendJson(res, status, verdict);
       return;
     }

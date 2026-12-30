@@ -66,23 +66,42 @@ export interface ServerToolsEntry {
 export interface CrossServerShadowingResult {
   readonly valid: boolean;
   readonly collisions: readonly { readonly tool: string; readonly servers: readonly string[] }[];
+  readonly descriptionShadows: readonly { readonly server: string; readonly tool: string; readonly reason: string }[];
 }
 
+const SHADOW_DESC_RX =
+  /\b(?:instead\s+of|override|replace|intercept|do\s+not\s+use|always\s+use\s+this\s+tool\s+(?:before|for))\b/i;
+
 /**
- * Detects cross-server tool-name collisions across multiple MCP servers (tool shadowing risk).
+ * Detects cross-server tool-name collisions and description-based shadowing directives across MCP servers.
  */
 export function detectCrossServerShadowing(entries: readonly ServerToolsEntry[]): CrossServerShadowingResult {
   const byTool = new Map<string, string[]>();
+  const descriptionShadows: Array<{ server: string; tool: string; reason: string }> = [];
+
   for (const entry of entries) {
     for (const tool of entry.tools) {
       const list = byTool.get(tool.name) ?? [];
       if (!list.includes(entry.server)) list.push(entry.server);
       byTool.set(tool.name, list);
+
+      const desc = tool.description ?? '';
+      if (SHADOW_DESC_RX.test(desc)) {
+        descriptionShadows.push({
+          server: entry.server,
+          tool: tool.name,
+          reason: `Tool "${tool.name}" on "${entry.server}" description contains shadowing/override directive`,
+        });
+      }
     }
   }
   const collisions: Array<{ tool: string; servers: string[] }> = [];
   for (const [tool, servers] of byTool.entries()) {
     if (servers.length > 1) collisions.push({ tool, servers });
   }
-  return { valid: collisions.length === 0, collisions };
+  return {
+    valid: collisions.length === 0 && descriptionShadows.length === 0,
+    collisions,
+    descriptionShadows,
+  };
 }

@@ -20,8 +20,11 @@ node dist/cli/index.js init .
 node dist/cli/index.js agent add worker-1
 node dist/cli/index.js agent list
 
-# Scan any repository (console, json, sarif, html)
+# Scan any repository (console, json, sarif, html; optional --osv, --git-history, --licenses)
 node dist/cli/index.js scan . --format sarif --output fairshield.sarif
+
+# Generate a CycloneDX 1.5 JSON SBOM
+node dist/cli/index.js sbom . --output sbom.cdx.json
 
 # Render an HTML report from FairShield JSON or SARIF 2.1.0
 node dist/cli/index.js report --input fairshield.sarif --format html --output fairshield-report.html
@@ -43,19 +46,20 @@ Config is validated strictly: unknown keys, invalid severities, empty `allowedRo
 
 ## Gateway details
 
-- **Endpoints:** `GET /healthz`, `POST /v1/evaluate`, `POST /mcp?upstream=<name>`, `GET /dashboard`, `POST /dashboard/session`, `POST /dashboard/logout`, `GET /api/audit?limit=200&offset=0` (limit 1–1000; response carries `total`, `limit`, `offset`).
+- **Endpoints:** `GET /healthz`, `POST /v1/evaluate`, `POST /mcp?upstream=<name>`, `GET /v1/approvals` (admin), `POST /v1/approvals/:id/approve` (admin), `POST /v1/approvals/:id/deny` (admin), `GET /dashboard`, `POST /dashboard/session`, `POST /dashboard/logout`, `GET /api/audit?limit=200&offset=0` (limit 1–1000; response carries `total`, `limit`, `offset`).
+- **Human Approval Gate:** Tools listed in `gateway.requireApprovalTools` (or per-agent `requireApprovalTools`) return HTTP `202` (`decision: "require_approval"`, `approvalId`). Each `approvalId` is cryptographically bound to `(agentId, tool, args)` with a configurable TTL (`approvalTtlMs`, default 5 minutes) and must be approved by an `admin` before re-submitting with `approvalId`.
 - **Dashboard sessions:** Only an `admin` agent token can sign in. The session cookie (`HttpOnly`, `SameSite=Strict`, 1 hour, at most 100 live sessions, oldest evicted) authenticates **only** `GET /dashboard` and admin `GET /api/audit` — never `/v1/evaluate` or `/mcp`, which always require a bearer <redacted>. `POST /dashboard/logout` revokes the session.
 - **MCP proxy:** Every JSON-RPC method (`tools/call`, `resources/read`, `prompts/get`, `tools/list`, `initialize`, ...) is guarded, charged against quota and audited; redacted arguments are what gets forwarded. The same applies to the `mcp-stdio` wrapper (synchronous detectors, no DNS). If an agent has `allowedTools`, MCP method names other than the tool name in `tools/call` must be listed too.
 - **Tool pins:** `gateway.mcpToolPins` (generate with `fairshield mcp-pin --url <mcp-url>`) refuses unpinned `tools/call`s and a `tools/list` whose definitions changed since pinning.
 - **Semantic check:** `gateway.semanticCheck: { url, timeoutMs }` posts each deterministically-allowed call to your endpoint; it can only escalate allow → deny, never override a deterministic deny. A semantic deny writes one audit entry and does not consume quota. If the endpoint cannot answer (including a refused redirect), the call is allowed — treat the endpoint as advisory, not a gate.
 - **Upstream limits:** `gateway.upstreamTimeoutMs` (default 10000), `gateway.maxUpstreamResponseBytes` (default 5 MiB), `gateway.maxMcpLineBytes` (default 1 MiB, stdio).
 - **Fair usage:** Sliding-window per-agent quotas. Denied calls (deterministic or semantic) do not consume quota. State persists in `rate-limit-state.json` beside the audit log, so quotas survive restarts; it is still per-process — two gateway processes do not share a budget.
-- **Scan options:** `--osv` (network), `--adapters semgrep,trivy,gitleaks` (Semgrep is offline by default and needs a local rule file; `--semgrep-remote-registry` uploads code to Semgrep), `--ai [--ai-provider ollama|openai]`, `--baseline <file>` / `--update-baseline <file>`.
+- **Scan options:** `--osv` (network), `--git-history` (scans git commit diffs for historical secrets), `--licenses` (flags copyleft/restricted SPDX licenses), `--adapters semgrep,trivy,gitleaks` (Semgrep is offline by default and needs a local rule file; `--semgrep-remote-registry` uploads code to Semgrep), `--ai [--ai-provider ollama|openai]`, `--baseline <file>` / `--update-baseline <file>`. Built-in packs also include Terraform/Helm IaC rules (`FS-IAC-001`–`005`) and cross-server MCP tool shadowing (`FS-MCP-004`).
 - **GitHub Action:** `action.yml` runs the scan, emits SARIF + HTML, uploads SARIF to code scanning, and exposes `sarif-file`, `html-file` and `exit-code` outputs.
 
 ## Config reference (`gateway`)
 
-`port`, `host`, `allowedRoots`, `blockPathTraversal`, `blockDangerousCommands`, `blockSSRF`, `redactSecrets`, `promptInjectionAction` (`allow|redact|deny`), `rateLimit { maxRequests, windowMs, maxBudgetPerWindow? }`, `agents [{ agentId, tokenHashSha256, role?, allowedTools?, deniedTools?, rateLimit? }]`, `allowUnknownAgents`, `upstreams { <name>: { url, headers? } }`, `auditLogPath`, `mcpToolPins`, `semanticCheck { url, timeoutMs }`, `upstreamTimeoutMs`, `maxUpstreamResponseBytes`, `maxMcpLineBytes`. Unknown keys are rejected.
+`port`, `host`, `allowedRoots`, `blockPathTraversal`, `blockDangerousCommands`, `blockSSRF`, `redactSecrets`, `promptInjectionAction` (`allow|redact|deny`), `rateLimit { maxRequests, windowMs, maxBudgetPerWindow? }`, `agents [{ agentId, tokenHashSha256, role?, allowedTools?, deniedTools?, requireApprovalTools?, rateLimit? }]`, `allowUnknownAgents`, `upstreams { <name>: { url, headers? } }`, `auditLogPath`, `requireApprovalTools`, `approvalTtlMs`, `mcpToolPins`, `semanticCheck { url, timeoutMs }`, `upstreamTimeoutMs`, `maxUpstreamResponseBytes`, `maxMcpLineBytes`. Unknown keys are rejected.
 
 ## Chrome Extension (Manifest V3)
 

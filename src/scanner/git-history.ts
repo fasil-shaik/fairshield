@@ -1,6 +1,8 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { redactSecretsInPayload } from '../gateway/detectors.js';
 import type { Finding } from '../core/types.js';
+import { isTestPath } from './rules/code-injection.js';
 import { SECRETS_RULES } from './rules/secrets.js';
 
 export type GitLogExecFn = (targetDir: string, maxCommits: number) => string;
@@ -9,7 +11,7 @@ const defaultGitLog: GitLogExecFn = (targetDir, maxCommits) =>
   execFileSync('git', ['log', '-p', '-n', String(maxCommits), '--no-color'], {
     cwd: targetDir,
     encoding: 'utf8',
-    maxBuffer: 20 * 1024 * 1024,
+    maxBuffer: 50 * 1024 * 1024,
   });
 
 /**
@@ -17,14 +19,16 @@ const defaultGitLog: GitLogExecFn = (targetDir, maxCommits) =>
  */
 export function scanGitHistory(
   targetDir: string,
-  maxCommits = 50,
+  maxCommits = 200,
   gitExec: GitLogExecFn = defaultGitLog,
 ): Finding[] {
   let diff = '';
   try {
     diff = gitExec(targetDir, maxCommits);
-  } catch {
-    return [];
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/not a git repository/i.test(msg)) return [];
+    throw new Error(`Git history scan failed: ${msg}`);
   }
 
   const findings: Finding[] = [];
@@ -42,12 +46,15 @@ export function scanGitHistory(
       continue;
     }
     if (!line.startsWith('+') || line.startsWith('+++')) continue;
+    if (isTestPath(currentFile)) continue;
 
     const content = line.slice(1);
+
     for (const rule of SECRETS_RULES) {
       rule.pattern.lastIndex = 0;
       if (rule.pattern.test(content)) {
-        const key = `${rule.ruleId}|${currentCommit}|${currentFile}`;
+        const contentHash = createHash('sha256').update(content.trim()).digest('hex').slice(0, 12);
+        const key = `${rule.ruleId}|${currentFile}|${contentHash}`;
         if (seen.has(key)) continue;
         seen.add(key);
         const { redacted } = redactSecretsInPayload(content.trim().slice(0, 140));

@@ -113,10 +113,10 @@ export function generateCycloneDxSbom(targetDir: string): CycloneDxSbom {
   };
 }
 
-const RESTRICTED_LICENSES = /^(?:AGPL|GPL|LGPL|SSPL|BSL)/i;
+const RESTRICTED_LICENSES = /\b(?:AGPL|GPL|LGPL|SSPL|BSL)(?:-[0-9.]+(?:-only|-or-later)?)?\b/i;
 
 /**
- * Audits SBOM components for copyleft/restricted or missing SPDX licenses.
+ * Audits SBOM components (and root package.json license when lockfile is absent) for copyleft/restricted SPDX licenses.
  */
 export function scanLicenses(targetDir: string): Finding[] {
   const sbom = generateCycloneDxSbom(targetDir);
@@ -136,6 +136,40 @@ export function scanLicenses(targetDir: string): Finding[] {
         cwe: 'CWE-1104',
         remediation: 'Review license compatibility with legal/compliance or replace with a permissive dependency (MIT/Apache-2.0).',
       });
+    } else if (lic && /^SEE LICENSE IN\b/i.test(lic)) {
+      findings.push({
+        ruleId: 'FS-LIC-002',
+        pack: 'infra-manifests',
+        severity: 'low',
+        title: `Custom license reference (${lic}) in ${comp.name}`,
+        message: `Dependency ${comp.name}@${comp.version} uses a non-standard license reference.`,
+        file: 'package-lock.json',
+        line: 1,
+        remediation: 'Inspect the referenced LICENSE file manually.',
+      });
+    }
+  }
+
+  const pkgPath = join(targetDir, 'package.json');
+  if (existsSync(pkgPath)) {
+    try {
+      const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as Record<string, unknown>;
+      const rootLic = typeof pkg['license'] === 'string' ? pkg['license'] : '';
+      if (rootLic && RESTRICTED_LICENSES.test(rootLic)) {
+        findings.push({
+          ruleId: 'FS-LIC-001',
+          pack: 'infra-manifests',
+          severity: 'medium',
+          title: `Restricted copyleft license (${rootLic}) in package.json`,
+          message: `Project declares license "${rootLic}".`,
+          file: 'package.json',
+          line: 1,
+          cwe: 'CWE-1104',
+          remediation: 'Confirm license choice aligns with distribution policy.',
+        });
+      }
+    } catch {
+      // ignore
     }
   }
 
