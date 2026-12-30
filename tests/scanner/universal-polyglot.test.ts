@@ -101,7 +101,7 @@ describe('scanner/universal-polyglot (PHP, Java, Shell, Ruby, Go, Rust, C/C++, r
 
     for (const expected of [
       'FS-PHP-001', 'FS-PHP-002', 'FS-PHP-003', 'FS-PHP-004', 'FS-PHP-005', 'FS-PHP-006', 'FS-PHP-007', 'FS-PHP-008',
-      'FS-JAVA-001', 'FS-JAVA-002', 'FS-JAVA-003', 'FS-JAVA-004', 'FS-JAVA-005',
+      'FS-JAVA-001', 'FS-JAVA-002', 'FS-JAVA-003', 'FS-JAVA-004', 'FS-JAVA-006',
       'FS-SH-001', 'FS-SH-002', 'FS-SH-003',
       'FS-RB-001', 'FS-RB-002', 'FS-RB-003',
       'FS-GO-001', 'FS-GO-002', 'FS-GO-003', 'FS-GO-004',
@@ -169,5 +169,21 @@ describe('scanner/universal-polyglot (PHP, Java, Shell, Ruby, Go, Rust, C/C++, r
     const sqli = res.findings.filter((f) => f.ruleId === 'FS-INJ-001');
     expect(sqli).toHaveLength(1);
     expect(sqli[0]?.line).toBe(1);
+  });
+
+  it('reports weak Java MessageDigest (MD5/SHA-1) under CWE-328 separately from CWE-327 ciphers and ignores SHA-256', async () => {
+    writeFileSync(
+      join(dir, 'HashTest.java'),
+      'MessageDigest h1 = MessageDigest.getInstance("SHA-1");\n' +
+        'MessageDigest safe = MessageDigest.getInstance("SHA-256");\n' +
+        'Cipher c = Cipher.getInstance("DES/ECB/PKCS5Padding");\n',
+    );
+    const res = await scanPath(dir);
+    const cwe328 = res.findings.filter((f) => f.cwe === 'CWE-328');
+    const cwe327 = res.findings.filter((f) => f.cwe === 'CWE-327');
+    expect(cwe328).toHaveLength(1);
+    expect(cwe328[0]?.line).toBe(1);
+    expect(cwe327).toHaveLength(1);
+    expect(cwe327[0]?.line).toBe(3);
   });
 });
