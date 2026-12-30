@@ -402,10 +402,43 @@ export function runPolyglotRules(file: WalkedFile): Finding[] {
   const raw = runRegexRules(file, POLYGLOT_RULES);
   const lines = file.content.split(/\r?\n/);
 
-  return raw.filter((f) => {
+  const filtered = raw.filter((f) => {
     if (f.ruleId === 'FS-JAVA-001' && hasDisallowDoctype) return false;
     const lineText = lines[f.line - 1] ?? '';
     if (f.ruleId === 'FS-PHP-001' && /(?:=|echo|return|\()\s*["'][^"']*unserialize\s*\(/i.test(lineText)) return false;
     return true;
   });
+
+  if (isJava(file.relativePath)) {
+    const runtimeVars = new Set<string>();
+    for (const m of file.content.matchAll(/\b(?:java\.lang\.)?Runtime\s+([A-Za-z_]\w*)\s*=/g)) {
+      if (m[1]) runtimeVars.add(m[1]);
+    }
+    if (runtimeVars.size > 0) {
+      const flaggedLines = new Set(filtered.filter((f) => f.ruleId === 'FS-JAVA-003').map((f) => f.line));
+      for (let i = 0; i < lines.length; i++) {
+        if (flaggedLines.has(i + 1)) continue;
+        const lineText = lines[i] ?? '';
+        const execM = /\b([A-Za-z_]\w*)\.exec\s*\(/.exec(lineText);
+        if (execM?.[1] && runtimeVars.has(execM[1])) {
+          filtered.push({
+            ruleId: 'FS-JAVA-003',
+            pack: 'code-injection',
+            severity: 'high',
+            title: 'Java Runtime.exec() / ProcessBuilder command execution',
+            message: 'Executing OS commands via Runtime.exec or ProcessBuilder risks command injection.',
+            file: file.relativePath,
+            line: i + 1,
+            column: execM.index + 1,
+            snippet: lineText.trim().slice(0, 140),
+            cwe: 'CWE-78',
+            owasp: 'A03:2021',
+            remediation: 'Pass an explicit argument array without shell invocation and validate all inputs.',
+          });
+        }
+      }
+    }
+  }
+
+  return filtered;
 }

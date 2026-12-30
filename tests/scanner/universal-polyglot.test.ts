@@ -186,4 +186,22 @@ describe('scanner/universal-polyglot (PHP, Java, Shell, Ruby, Go, Rust, C/C++, r
     expect(cwe327).toHaveLength(1);
     expect(cwe327[0]?.line).toBe(3);
   });
+
+  it('FS-JAVA-003 detects exec() on a Runtime variable and ignores unrelated .exec() calls', async () => {
+    writeFileSync(
+      join(dir, 'RuntimeVar.java'),
+      'Runtime rt = Runtime.getRuntime();\n' +
+        'Process proc = rt.exec(userCmd);\n',
+    );
+    writeFileSync(
+      join(dir, 'SafeExec.java'),
+      'Runner runner = new Runner();\n' +
+        'runner.exec("task");\n',
+    );
+    const res = await scanPath(dir);
+    const cmdi = res.findings.filter((f) => f.ruleId === 'FS-JAVA-003');
+    expect(cmdi).toHaveLength(1);
+    expect(cmdi[0]?.file).toBe('RuntimeVar.java');
+    expect(cmdi[0]?.line).toBe(2);
+  });
 });
