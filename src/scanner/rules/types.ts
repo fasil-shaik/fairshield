@@ -1,4 +1,5 @@
 import type { Finding, RulePackId, Severity } from '../../core/types.js';
+import { redactSnippet } from '../../core/secrets.js';
 import type { WalkedFile } from '../walker.js';
 
 export interface RegexRuleSpec {
@@ -44,7 +45,7 @@ export function runRegexRules(file: WalkedFile, specs: readonly RegexRuleSpec[])
           file: file.relativePath,
           line: i + 1,
           column: match.index + 1,
-          snippet: lineText.trim().slice(0, 160),
+          snippet: redactSnippet(lineText),
           ...(spec.cwe ? { cwe: spec.cwe } : {}),
           ...(spec.owasp ? { owasp: spec.owasp } : {}),
           remediation: spec.remediation,

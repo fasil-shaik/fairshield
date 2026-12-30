@@ -187,7 +187,7 @@ export async function startGatewayServer(config: FairShieldConfig): Promise<Star
       const token = (form.get('token') ?? '').trim();
       const policy = token ? authenticateBearerToken(`Bearer ${token}`, config.gateway.agents) : null;
       if (!policy || policy.role !== 'admin') {
-        guard.recordAuthFailure(pathname, req.socket.remoteAddress ?? 'unknown');
+        guard.recordAuthFailure(pathname, 'Unauthorized: valid Bearer token required', req.socket.remoteAddress ?? 'unknown');
         sendHtml(res, 401, renderDashboardLoginHtml('That token is not an admin agent token.'));
         return;
       }
@@ -205,7 +205,7 @@ export async function startGatewayServer(config: FairShieldConfig): Promise<Star
 
     const agent = authenticate(req);
     if (!agent) {
-      guard.recordAuthFailure(req.url ?? '/', req.socket.remoteAddress ?? 'unknown');
+      guard.recordAuthFailure(req.url ?? '/', 'Unauthorized: valid Bearer token required', req.socket.remoteAddress ?? 'unknown');
       sendJson(res, 401, { error: 'Unauthorized: valid Bearer token required' });
       return;
     }

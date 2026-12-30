@@ -1,10 +1,12 @@
 #!/usr/bin/env node
+import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { CONFIG_FILENAME, createDefaultConfig, loadConfig } from '../core/config.js';
 import type { ScanResult, Severity } from '../core/types.js';
 import { verifyAuditLog } from '../gateway/audit-log.js';
+import { hashTokenSha256 } from '../gateway/auth.js';
 import { FairShieldGuard } from '../gateway/guard.js';
 import { startMcpStdioWrapper } from '../gateway/mcp-stdio.js';
 import { buildMcpToolPins } from '../gateway/mcp-pinning.js';
@@ -77,6 +79,9 @@ const HELP_TEXT = [
   '                                         Triage findings with a local or remote model',
   '      --baseline <file>                  Hide findings already in a baseline',
   '      --update-baseline <file>           Write the current findings as a baseline',
+  '  fairshield agent add <id> [--role admin|agent] [--rotate] [--dir .]',
+  '                                         Register an agent and print its Bearer token once',
+  '  fairshield agent list [--dir .]        List registered agent ids',
   '  fairshield check-call [options]        Evaluate an agent tool call (--agent, --tool, --args, --dir)',
   '  fairshield guard [dir]                 Start the FairShield HTTP/MCP security gateway',
   '  fairshield mcp-stdio [--dir .] [--agent id] -- <command> [args...]',
@@ -198,6 +203,53 @@ export async function runCli(
     const threshold = SEVERITY_RANK[config.scanner.failOnSeverity];
     const hasFailure = result.findings.some((f) => SEVERITY_RANK[f.severity] >= threshold);
     return hasFailure ? 1 : 0;
+  }
+
+  if (cmd === 'agent') {
+    const sub = rest[0];
+    const dir = resolve(getFlag(rest, '--dir') ?? '.');
+    const target = join(dir, CONFIG_FILENAME);
+    if (sub === 'list') {
+      const config = loadConfig(dir);
+      for (const a of config.gateway.agents) io.log(`${a.agentId}${a.role === 'admin' ? ' (admin)' : ''}`);
+      if (config.gateway.agents.length === 0) io.log('(no agents registered)');
+      return 0;
+    }
+    if (sub === 'add') {
+      const agentId = rest[1];
+      if (!agentId || agentId.startsWith('--')) {
+        io.err('Usage: fairshield agent add <agent-id> [--role admin|agent] [--rotate] [--dir .]');
+        return 2;
+      }
+      const roleFlag = getFlag(rest, '--role');
+      if (roleFlag !== undefined && roleFlag !== 'admin' && roleFlag !== 'agent') {
+        io.err('--role must be "admin" or "agent"');
+        return 2;
+      }
+      const config = existsSync(target) ? loadConfig(dir) : createDefaultConfig(dir);
+      const exists = config.gateway.agents.some((a) => a.agentId === agentId);
+      if (exists && !rest.includes('--rotate')) {
+        io.err(`Agent "${agentId}" already exists; use --rotate to replace its token`);
+        return 1;
+      }
+      const token = `fs_${randomBytes(32).toString('base64url')}`;
+      const agents = [
+        ...config.gateway.agents.filter((a) => a.agentId !== agentId),
+        {
+          agentId,
+          tokenHashSha256: hashTokenSha256(token),
+          ...(roleFlag === 'admin' ? { role: 'admin' as const } : {}),
+        },
+      ];
+      const updated = { ...config, gateway: { ...config.gateway, agents } };
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(target, JSON.stringify(updated, null, 2) + '\n', 'utf8');
+      io.log(`Registered agent "${agentId}" in ${target}`);
+      io.log(`Bearer token (shown once, store it securely): ${token}`);
+      return 0;
+    }
+    io.err('Usage: fairshield agent add <agent-id> [--role admin|agent] | fairshield agent list');
+    return 2;
   }
 
   if (cmd === 'check-call') {

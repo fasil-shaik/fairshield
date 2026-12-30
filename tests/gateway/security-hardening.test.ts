@@ -13,12 +13,14 @@ import {
 import { FairShieldGuard, type GuardOptions } from '../../src/gateway/guard.js';
 import { FairUsageLimiter } from '../../src/gateway/rate-limiter.js';
 
+const TEST_AGENTS = [{ agentId: 'agent-a', tokenHashSha256: '0'.repeat(64) }];
+
 function makeGuard(dir: string, guardOptions: GuardOptions = {}, auditPath?: string): FairShieldGuard {
   const cfg = createDefaultConfig(dir);
   return new FairShieldGuard(
     {
       ...cfg,
-      gateway: { ...cfg.gateway, auditLogPath: auditPath ?? join(dir, 'audit.jsonl') },
+      gateway: { ...cfg.gateway, auditLogPath: auditPath ?? join(dir, 'audit.jsonl'), agents: TEST_AGENTS },
     },
     guardOptions,
   );
@@ -144,7 +146,7 @@ describe('gateway security hardening', () => {
       writeFileSync(auditPath, lines.slice(0, 2).join('\n') + '\n', 'utf8');
       const truncated = verifyAuditLog(auditPath);
       expect(truncated.valid).toBe(false);
-      expect(truncated.reason).toMatch(/head anchor/i);
+      expect(truncated.reason).toMatch(/truncat/i);
 
       // A missing log is not a valid log.
       rmSync(auditPath);
@@ -178,6 +180,7 @@ describe('gateway security hardening', () => {
         gateway: {
           ...cfg.gateway,
           auditLogPath: join(dir, 'audit.jsonl'),
+          agents: TEST_AGENTS,
           rateLimit: { maxRequests: 2, windowMs: 60_000, maxBudgetPerWindow: 100 },
         },
       });

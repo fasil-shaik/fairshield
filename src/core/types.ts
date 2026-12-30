@@ -72,6 +72,12 @@ export interface SemanticCheckConfig {
   readonly timeoutMs: number;
 }
 
+export interface SemanticCheckConfig {
+  /** Endpoint that receives {agentId, tool, args} and answers {block, reason?}. */
+  readonly url: string;
+  readonly timeoutMs: number;
+}
+
 export interface UpstreamMcpServer {
   readonly url: string;
   readonly headers?: Readonly<Record<string, string>>;
@@ -96,6 +102,8 @@ export interface FairShieldConfig {
     readonly promptInjectionAction: PromptInjectionAction;
     readonly rateLimit: RateLimitPolicy;
     readonly agents: readonly AgentPolicy[];
+    /** Fail-closed by default: unknown agentIds are denied unless this is explicitly true. */
+    readonly allowUnknownAgents?: boolean;
     readonly upstreams: Readonly<Record<string, UpstreamMcpServer>>;
     readonly auditLogPath: string;
     /** Per-upstream tool pinning: upstreamKey -> toolName -> sha256 of the tool definition. */
@@ -134,8 +142,6 @@ export interface GuardVerdict {
 }
 
 export interface AuditEvent {
-  /** Random id for this log file, written into every entry and the head anchor. */
-  readonly logId: string;
   readonly seq: number;
   readonly timestamp: string;
   readonly agentId: string;

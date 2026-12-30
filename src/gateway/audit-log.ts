@@ -1,123 +1,106 @@
-import { createHash, createHmac, randomBytes } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { createHash, createHmac } from 'node:crypto';
+import {
+  closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeSync,
+} from 'node:fs';
 import { dirname } from 'node:path';
 import type { AuditEvent, Decision } from '../core/types.js';
 
 const GENESIS_HASH = '0'.repeat(64);
 
-export interface AuditHeadRecord {
-  readonly version: 1;
-  readonly logId: string;
-  readonly entries: number;
-  readonly lastHash: string;
-  readonly createdAt: string;
-  readonly macAlg: 'sha256' | 'hmac-sha256';
-  /** Set when the anchor was created for a log that already had entries. */
-  readonly adopted?: boolean;
-  readonly mac?: string;
-}
-
-function computeEventHash(event: Omit<AuditEvent, 'hash'>, key?: string): string {
-  const data = JSON.stringify(event);
+function computeEventHash(eventWithoutHash: Omit<AuditEvent, 'hash'>, key?: string): string {
+  const data = JSON.stringify(eventWithoutHash);
   return key ? createHmac('sha256', key).update(data).digest('hex') : createHash('sha256').update(data).digest('hex');
 }
 
-function computeHeadMac(head: AuditHeadRecord, key: string): string {
-  const { mac: _ignored, ...rest } = head;
-  return createHmac('sha256', key).update(JSON.stringify(rest)).digest('hex');
-}
-
-/** Path of the head anchor that sits next to a JSONL audit log. */
-export function auditHeadPath(filePath: string): string {
-  return `${filePath}.head.json`;
-}
-
-/** The keyed-MAC key, when one is configured. Without it the chain is unkeyed. */
+/** Optional keyed MAC. With a key set, entries cannot be forged without it. */
 export function resolveAuditKey(explicit?: string): string | undefined {
   const candidate = explicit ?? process.env['FAIRSHIELD_AUDIT_KEY'];
   return candidate && candidate.length > 0 ? candidate : undefined;
 }
 
-function readLines(filePath: string): string[] {
-  return readFileSync(filePath, 'utf8')
-    .split(/\r?\n/)
-    .filter((l) => l.trim().length > 0);
+export function auditHeadPath(filePath: string): string {
+  return `${filePath}.head.json`;
 }
 
-/**
- * Append-only JSONL audit log with a SHA-256 (optionally HMAC-SHA-256) hash
- * chain plus a head anchor recording the expected entry count and tail hash.
- *
- * The chain makes edits detectable. The head anchor makes truncation
- * detectable. Neither survives an attacker who can rewrite the log *and* the
- * anchor together; see SECURITY.md for the exact guarantee.
- */
+interface AuditHead {
+  seq: number;
+  hash: string;
+  totalEntries: number;
+  macAlg?: 'sha256' | 'hmac-sha256';
+  mac?: string;
+}
+
+function computeHeadMac(head: AuditHead, key: string): string {
+  const { mac: _ignored, ...rest } = head;
+  return createHmac('sha256', key).update(JSON.stringify(rest)).digest('hex');
+}
+
+function readHead(filePath: string): AuditHead | null {
+  const headPath = auditHeadPath(filePath);
+  if (!existsSync(headPath)) return null;
+  return JSON.parse(readFileSync(headPath, 'utf8')) as AuditHead;
+}
+
+function readLines(filePath: string): string[] {
+  if (!existsSync(filePath)) return [];
+  return readFileSync(filePath, 'utf8').split(/\r?\n/).filter((l) => l.trim().length > 0);
+}
+
+function parseLine(line: string, lineNo: number): AuditEvent {
+  try {
+    return JSON.parse(line) as AuditEvent;
+  } catch {
+    throw new Error(`FairShield audit log line ${lineNo} is corrupt JSON; refusing to continue`);
+  }
+}
+
 export class HashChainedAuditLog {
   private seq = 0;
   private lastHash = GENESIS_HASH;
-  private logId: string;
-  private createdAt: string;
-  private adopted = false;
-  private readonly headPath: string;
   private readonly key: string | undefined;
 
-  constructor(
-    private readonly filePath: string,
-    options: { key?: string } = {},
-  ) {
+  constructor(private readonly filePath: string) {
+    this.key = resolveAuditKey();
     mkdirSync(dirname(filePath), { recursive: true });
-    this.headPath = auditHeadPath(filePath);
-    this.key = resolveAuditKey(options.key);
-
-    let adopted = false;
-    let head: AuditHeadRecord | undefined;
-    if (existsSync(this.headPath)) {
-      try {
-        head = JSON.parse(readFileSync(this.headPath, 'utf8')) as AuditHeadRecord;
-      } catch {
-        head = undefined;
-      }
-    }
-
-    if (head && typeof head.logId === 'string') {
-      this.logId = head.logId;
-      this.lastHash = head.lastHash ?? GENESIS_HASH;
-      this.seq = typeof head.entries === 'number' ? head.entries : 0;
-      this.createdAt = head.createdAt ?? new Date().toISOString();
-      this.adopted = head.adopted === true;
-    } else if (existsSync(filePath)) {
-      // A log with no anchor: adopt its tail so appends stay consistent, and
-      // mark the anchor adopted so verification can say what it cannot prove.
-      const lines = readLines(filePath);
-      const last = lines.length > 0 ? (JSON.parse(lines[lines.length - 1]!) as AuditEvent) : undefined;
-      this.logId = last?.logId ?? randomBytes(16).toString('hex');
-      this.seq = last?.seq ?? 0;
-      this.lastHash = last?.hash ?? GENESIS_HASH;
-      this.createdAt = new Date().toISOString();
-      adopted = true;
-    } else {
-      this.logId = randomBytes(16).toString('hex');
-      this.createdAt = new Date().toISOString();
-    }
-
-    if (adopted) this.adopted = true;
-    if (!head || adopted) this.writeHead();
+    this.syncFromDisk(true);
   }
 
-  private writeHead(): void {
-    const head: AuditHeadRecord = {
-      version: 1,
-      logId: this.logId,
-      entries: this.seq,
-      lastHash: this.lastHash,
-      createdAt: this.createdAt,
-      macAlg: this.key ? 'hmac-sha256' : 'sha256',
-      ...(this.adopted ? { adopted: true } : {}),
-    };
-    const payload: AuditHeadRecord = this.key ? { ...head, mac: computeHeadMac(head, this.key) } : head;
-    const tmp = `${this.headPath}.tmp`;
-    writeFileSync(tmp, JSON.stringify(payload) + '\n', 'utf8');
-    renameSync(tmp, this.headPath);
+  private syncFromDisk(strict: boolean): void {
+    const lines = readLines(this.filePath);
+    const head = readHead(this.filePath);
+    if (lines.length === 0) {
+      if (head && head.totalEntries > 0 && strict) {
+        throw new Error('FairShield audit log is missing/truncated but its head record exists; refusing to continue');
+      }
+      this.seq = 0;
+      this.lastHash = GENESIS_HASH;
+      return;
+    }
+    const last = parseLine(lines[lines.length - 1]!, lines.length);
+    if (head && strict && (head.seq !== last.seq || head.hash !== last.hash || head.totalEntries !== lines.length)) {
+      throw new Error('FairShield audit log tail does not match its head record (possible truncation); refusing to continue');
+    }
+    this.seq = last.seq;
+    this.lastHash = last.hash;
+  }
+
+  private acquireLock(): () => void {
+    const lockPath = `${this.filePath}.lock`;
+    for (let attempt = 0; attempt < 200; attempt++) {
+      try {
+        const fd = openSync(lockPath, 'wx');
+        return () => {
+          try { closeSync(fd); } catch { /* already closed */ }
+          try { unlinkSync(lockPath); } catch { /* already removed */ }
+        };
+      } catch {
+        try {
+          if (Date.now() - statSync(lockPath).mtimeMs > 10_000) unlinkSync(lockPath);
+        } catch { /* lock vanished; retry */ }
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      }
+    }
+    throw new Error('FairShield audit log is locked by another process');
   }
 
   record(entry: {
@@ -127,23 +110,46 @@ export class HashChainedAuditLog {
     decision: Decision;
     reasons: readonly string[];
   }): AuditEvent {
-    const base: Omit<AuditEvent, 'hash'> = {
-      logId: this.logId,
-      seq: ++this.seq,
-      timestamp: new Date().toISOString(),
-      agentId: entry.agentId,
-      tool: entry.tool,
-      phase: entry.phase,
-      decision: entry.decision,
-      reasons: entry.reasons,
-      prevHash: this.lastHash,
-    };
-    const hash = computeEventHash(base, this.key);
-    const full: AuditEvent = { ...base, hash };
-    this.lastHash = hash;
-    appendFileSync(this.filePath, JSON.stringify(full) + '\n', 'utf8');
-    this.writeHead();
-    return full;
+    const release = this.acquireLock();
+    try {
+      // Re-read tail under lock so concurrent processes cannot fork seq/hash.
+      this.syncFromDisk(false);
+      const base: Omit<AuditEvent, 'hash'> = {
+        seq: this.seq + 1,
+        timestamp: new Date().toISOString(),
+        agentId: entry.agentId,
+        tool: entry.tool,
+        phase: entry.phase,
+        decision: entry.decision,
+        reasons: entry.reasons,
+        prevHash: this.lastHash,
+      };
+      const hash = computeEventHash(base, this.key);
+      const full: AuditEvent = { ...base, hash };
+      const fd = openSync(this.filePath, 'a');
+      try {
+        writeSync(fd, JSON.stringify(full) + '\n');
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+      const totalEntries = readLines(this.filePath).length;
+      const head: AuditHead = {
+        seq: full.seq,
+        hash,
+        totalEntries,
+        macAlg: this.key ? 'hmac-sha256' : 'sha256',
+        ...(this.key ? { mac: computeHeadMac({ seq: full.seq, hash, totalEntries }, this.key) } : {}),
+      };
+      const headTmp = `${auditHeadPath(this.filePath)}.tmp`;
+      writeSync(openSync(headTmp, 'w'), JSON.stringify(head));
+      renameSync(headTmp, auditHeadPath(this.filePath));
+      this.seq = full.seq;
+      this.lastHash = hash;
+      return full;
+    } finally {
+      release();
+    }
   }
 }
 
@@ -152,116 +158,69 @@ export interface AuditVerificationResult {
   readonly totalEntries: number;
   readonly tamperedLine?: number;
   readonly reason?: string;
-  readonly logId?: string;
-}
-
-export interface AuditVerifyOptions {
-  readonly headPath?: string;
-  readonly key?: string;
 }
 
 /**
- * Verifies a FairShield JSONL audit log: hash chain, contiguous sequence
- * numbers, and agreement with the head anchor (entry count + tail hash).
+ * Verifies the SHA-256 hash chain, sequence continuity, and (when present)
+ * the head sidecar, which makes tail truncation detectable.
  */
-export function verifyAuditLog(filePath: string, options: AuditVerifyOptions = {}): AuditVerificationResult {
-  const headPath = options.headPath ?? auditHeadPath(filePath);
+export function verifyAuditLog(filePath: string): AuditVerificationResult {
   if (!existsSync(filePath)) {
+    // A log that was never written is fine; a log whose head says otherwise was
+    // deleted, and a missing log can never be reported as intact.
+    let head: AuditHead | null = null;
+    try {
+      head = readHead(filePath);
+    } catch {
+      return { valid: false, totalEntries: 0, reason: 'Audit head record is corrupt' };
+    }
+    if (head && head.totalEntries === 0) return { valid: true, totalEntries: 0 };
     return { valid: false, totalEntries: 0, reason: 'Audit log file is missing' };
   }
-
   const lines = readLines(filePath);
-  let head: AuditHeadRecord | undefined;
-  if (existsSync(headPath)) {
-    try {
-      head = JSON.parse(readFileSync(headPath, 'utf8')) as AuditHeadRecord;
-    } catch {
-      return { valid: false, totalEntries: lines.length, reason: 'Audit head anchor is not valid JSON' };
-    }
+  let head: AuditHead | null = null;
+  try {
+    head = readHead(filePath);
+  } catch {
+    return { valid: false, totalEntries: lines.length, reason: 'Audit head record is corrupt' };
   }
-  if (!head) {
-    return {
-      valid: false,
-      totalEntries: lines.length,
-      reason: 'Audit head anchor is missing, so truncation cannot be ruled out',
-    };
-  }
-
-  const key = resolveAuditKey(options.key);
-  if (head.macAlg === 'hmac-sha256') {
+  const key = resolveAuditKey();
+  if (head?.macAlg === 'hmac-sha256') {
     if (!key) {
-      return {
-        valid: false,
-        totalEntries: lines.length,
-        reason: 'Audit log is keyed (HMAC-SHA-256); set FAIRSHIELD_AUDIT_KEY to verify it',
-        logId: head.logId,
-      };
+      return { valid: false, totalEntries: lines.length, reason: 'Audit log is keyed (HMAC-SHA-256); set FAIRSHIELD_AUDIT_KEY to verify it' };
     }
-    const expectedMac = computeHeadMac(head, key);
-    if (head.mac !== expectedMac) {
-      return { valid: false, totalEntries: lines.length, reason: 'Audit head anchor MAC mismatch', logId: head.logId };
+    if (head.mac !== computeHeadMac(head, key)) {
+      return { valid: false, totalEntries: lines.length, reason: 'Audit head record MAC mismatch' };
     }
   }
-
+  if (lines.length === 0) {
+    if (head && head.totalEntries > 0) {
+      return { valid: false, totalEntries: 0, reason: 'Audit log truncated: head record expects entries' };
+    }
+    return { valid: true, totalEntries: 0 };
+  }
   let expectedPrev = GENESIS_HASH;
   for (let i = 0; i < lines.length; i++) {
     let parsed: AuditEvent;
     try {
       parsed = JSON.parse(lines[i]!) as AuditEvent;
     } catch {
-      return { valid: false, totalEntries: lines.length, tamperedLine: i + 1, reason: 'Invalid JSON', logId: head.logId };
+      return { valid: false, totalEntries: lines.length, tamperedLine: i + 1, reason: 'Invalid JSON' };
     }
-
     if (parsed.seq !== i + 1) {
-      return {
-        valid: false,
-        totalEntries: lines.length,
-        tamperedLine: i + 1,
-        reason: `Sequence gap (expected ${i + 1}, found ${parsed.seq})`,
-        logId: head.logId,
-      };
+      return { valid: false, totalEntries: lines.length, tamperedLine: i + 1, reason: 'Sequence gap (entries removed or reordered)' };
     }
-
-    if (parsed.logId !== head.logId) {
-      return {
-        valid: false,
-        totalEntries: lines.length,
-        tamperedLine: i + 1,
-        reason: 'logId mismatch',
-        logId: head.logId,
-      };
-    }
-
     if (parsed.prevHash !== expectedPrev) {
-      return { valid: false, totalEntries: lines.length, tamperedLine: i + 1, reason: 'prevHash mismatch', logId: head.logId };
+      return { valid: false, totalEntries: lines.length, tamperedLine: i + 1, reason: 'prevHash mismatch' };
     }
-
     const { hash, ...rest } = parsed;
-    const expectedHash = computeEventHash(rest, head.macAlg === 'hmac-sha256' ? key : undefined);
-    if (hash !== expectedHash) {
-      return { valid: false, totalEntries: lines.length, tamperedLine: i + 1, reason: 'SHA-256 hash mismatch', logId: head.logId };
+    if (hash !== computeEventHash(rest, head?.macAlg === 'hmac-sha256' ? key : undefined)) {
+      return { valid: false, totalEntries: lines.length, tamperedLine: i + 1, reason: 'SHA-256 hash mismatch' };
     }
     expectedPrev = hash;
   }
-
-  const tail = lines.length > 0 ? (JSON.parse(lines[lines.length - 1]!) as AuditEvent).hash : GENESIS_HASH;
-  if (head.entries !== lines.length || head.lastHash !== tail) {
-    return {
-      valid: false,
-      totalEntries: lines.length,
-      reason: `Log does not match its head anchor (anchor says ${head.entries} entries, log has ${lines.length})`,
-      logId: head.logId,
-    };
+  if (head && (head.totalEntries !== lines.length || head.hash !== expectedPrev || head.seq !== lines.length)) {
+    return { valid: false, totalEntries: lines.length, reason: 'Audit log tail truncated or extended vs head record' };
   }
-
-  if (head.adopted) {
-    return {
-      valid: false,
-      totalEntries: lines.length,
-      reason: 'Head anchor was created for a log that already had entries; earlier truncation cannot be ruled out',
-      logId: head.logId,
-    };
-  }
-
-  return { valid: true, totalEntries: lines.length, logId: head.logId };
+  return { valid: true, totalEntries: lines.length };
 }

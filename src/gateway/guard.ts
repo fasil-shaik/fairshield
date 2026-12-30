@@ -5,15 +5,16 @@ import type {
   ToolCallRequest,
   ToolResponseCheck,
 } from '../core/types.js';
+import { dirname, join } from 'node:path';
 import { HashChainedAuditLog } from './audit-log.js';
 import {
   detectDangerousCommand,
   detectPathTraversal,
+  detectSSRFAsync,
+  type SsrfOptions,
   detectPromptInjectionInPayload,
   detectSSRF,
   redactSecretsInPayload,
-  scanSsrfLiterals,
-  type SsrfOptions,
 } from './detectors.js';
 import { FairUsageLimiter } from './rate-limiter.js';
 
@@ -32,8 +33,7 @@ interface AuthFailureBucket {
 }
 
 export class FairShieldGuard {
-  private readonly limiter = new FairUsageLimiter();
-  private readonly auditLog: HashChainedAuditLog;
+  private readonly limiter: FairUsageLimiter;
   private readonly authFailureWindowMs: number;
   private readonly maxAuthFailuresPerAddress: number;
   private readonly maxAuthFailuresPerWindow: number;
@@ -41,12 +41,14 @@ export class FairShieldGuard {
   private authFailureWindowStartMs = Date.now();
   private authFailureWindowCount = 0;
   private authFailuresDropped = 0;
+  private readonly auditLog: HashChainedAuditLog;
 
   constructor(
     private readonly config: FairShieldConfig,
     options: GuardOptions = {},
   ) {
     this.auditLog = new HashChainedAuditLog(config.gateway.auditLogPath);
+    this.limiter = new FairUsageLimiter(join(dirname(config.gateway.auditLogPath), 'rate-limit-state.json'));
     this.authFailureWindowMs = options.authFailureWindowMs ?? 60_000;
     this.maxAuthFailuresPerAddress = options.maxAuthFailuresPerAddress ?? 20;
     this.maxAuthFailuresPerWindow = options.maxAuthFailuresPerWindow ?? 200;
@@ -57,33 +59,55 @@ export class FairShieldGuard {
   }
 
   /**
-   * Synchronous evaluation. DNS is not resolved here, so an SSRF check can only
-   * see IP literals and local hostnames. Prefer `evaluateRequestAsync` where the
+   * Synchronous evaluation. DNS is not resolved here, so the SSRF check only
+   * sees IP forms and local hostnames. Use evaluateRequestAsync where the
    * caller can await: the HTTP gateway and `fairshield check-call` both do.
    */
   evaluateRequest(req: ToolCallRequest): GuardVerdict {
-    return this.decide(req, undefined);
+    return this.evaluateRequestInternal(req, true, undefined);
   }
 
   /** Evaluation with DNS resolution for SSRF hostnames. */
   async evaluateRequestAsync(req: ToolCallRequest, ssrfOptions: SsrfOptions = {}): Promise<GuardVerdict> {
-    const ssrfHit = this.config.gateway.blockSSRF ? await detectSSRF(req.args, ssrfOptions) : null;
-    return this.decide(req, ssrfHit);
+    const ssrfHit = this.config.gateway.blockSSRF ? await detectSSRFAsync(req.args, ssrfOptions) : null;
+    return this.evaluateRequestInternal(req, true, ssrfHit);
   }
 
   /**
-   * @param precomputedSsrf `undefined` runs the literal-only SSRF check here,
-   * `null` means a full check already ran and found nothing.
+   * @param precomputedSsrf `undefined` runs the literal-only SSRF check here;
+   * `null` means a full DNS-aware check already ran and found nothing.
    */
-  private decide(req: ToolCallRequest, precomputedSsrf: string | null | undefined): GuardVerdict {
+  private evaluateRequestInternal(
+    req: ToolCallRequest,
+    recordAudit: boolean,
+    precomputedSsrf: string | null | undefined,
+  ): GuardVerdict {
+    const finish = (verdict: GuardVerdict): GuardVerdict =>
+      recordAudit ? this.finishRequest(req, verdict) : verdict;
     const gw = this.config.gateway;
     const agentPolicy = this.findAgentPolicy(req.agentId);
-    const quotaPolicy = agentPolicy?.rateLimit ?? gw.rateLimit;
-    const cost = req.cost ?? 1;
+
+    // 0. Fail closed: unknown agents are denied unless explicitly allowed.
+    if (!agentPolicy && gw.allowUnknownAgents !== true) {
+      return finish({
+        decision: 'deny',
+        allowed: false,
+        reasons: [`Unknown agent "${req.agentId}": register it with "fairshield agent add ${req.agentId}"`],
+        ruleHits: ['FS-GW-UNKNOWN-AGENT'],
+      });
+    }
+    if (req.cost !== undefined && (!Number.isFinite(req.cost) || req.cost < 0)) {
+      return finish({
+        decision: 'deny',
+        allowed: false,
+        reasons: ['Invalid cost: must be a finite number >= 0'],
+        ruleHits: ['FS-GW-INVALID-COST'],
+      });
+    }
 
     // 1. Tool allow/deny list check
     if (agentPolicy?.deniedTools?.includes(req.tool)) {
-      return this.finishRequest(req, {
+      return finish({
         decision: 'deny',
         allowed: false,
         reasons: [`Tool "${req.tool}" is explicitly denied for agent "${req.agentId}"`],
@@ -91,7 +115,7 @@ export class FairShieldGuard {
       });
     }
     if (agentPolicy?.allowedTools && !agentPolicy.allowedTools.includes(req.tool)) {
-      return this.finishRequest(req, {
+      return finish({
         decision: 'deny',
         allowed: false,
         reasons: [`Tool "${req.tool}" is not in allowedTools for agent "${req.agentId}"`],
@@ -99,62 +123,15 @@ export class FairShieldGuard {
       });
     }
 
-    // 2. Fair-usage check without charging: a denied call must not burn quota.
-    const peek = this.limiter.peek(req.agentId, quotaPolicy, cost);
-    if (!peek.allowed) {
-      return this.finishRequest(req, {
-        decision: 'rate_limit',
-        allowed: false,
-        reasons: [peek.reason ?? 'Fair-usage quota exceeded'],
-        ruleHits: ['FS-GW-RATE-LIMIT'],
-        remainingQuota: peek.remainingRequests,
-      });
-    }
-
-    // 3. Anti-exploitation checks
-    if (gw.blockPathTraversal) {
-      const hit = detectPathTraversal(req.args, gw.allowedRoots);
-      if (hit) {
-        return this.finishRequest(req, {
-          decision: 'deny',
-          allowed: false,
-          reasons: [hit],
-          ruleHits: ['FS-GW-PATH-TRAVERSAL'],
-          remainingQuota: peek.remainingRequests,
-        });
-      }
-    }
-
-    if (gw.blockDangerousCommands) {
-      const hit = detectDangerousCommand(req.args);
-      if (hit) {
-        return this.finishRequest(req, {
-          decision: 'deny',
-          allowed: false,
-          reasons: [hit],
-          ruleHits: ['FS-GW-DANGEROUS-CMD'],
-          remainingQuota: peek.remainingRequests,
-        });
-      }
-    }
-
-    if (gw.blockSSRF) {
-      const hit = precomputedSsrf === undefined ? scanSsrfLiterals(req.args).hit : precomputedSsrf;
-      if (hit) {
-        return this.finishRequest(req, {
-          decision: 'deny',
-          allowed: false,
-          reasons: [hit],
-          ruleHits: ['FS-GW-SSRF'],
-          remainingQuota: peek.remainingRequests,
-        });
-      }
-    }
-
-    // 4. The call will run, so charge it now.
-    const quota = this.limiter.consume(req.agentId, quotaPolicy, cost);
+    // 2. Fair-usage rate & budget check
+    // Peek only: a call that is about to be denied must not be charged.
+    const quota = this.limiter.peek(
+      req.agentId,
+      agentPolicy?.rateLimit ?? gw.rateLimit,
+      req.cost ?? 1,
+    );
     if (!quota.allowed) {
-      return this.finishRequest(req, {
+      return finish({
         decision: 'rate_limit',
         allowed: false,
         reasons: [quota.reason ?? 'Fair-usage quota exceeded'],
@@ -163,28 +140,80 @@ export class FairShieldGuard {
       });
     }
 
-    // 5. Secret redaction in request args
-    if (gw.redactSecrets) {
-      const { redacted, hit } = redactSecretsInPayload(req.args);
+    // 3. Anti-exploitation checks
+    if (gw.blockPathTraversal) {
+      const hit = detectPathTraversal(req.args, gw.allowedRoots);
       if (hit) {
-        return this.finishRequest(req, {
-          decision: 'redact',
-          allowed: true,
-          reasons: ['Secret pattern redacted from tool arguments'],
-          ruleHits: ['FS-GW-SECRET-REDACTED'],
-          redactedPayload: redacted,
+        return finish({
+          decision: 'deny',
+          allowed: false,
+          reasons: [hit],
+          ruleHits: ['FS-GW-PATH-TRAVERSAL'],
           remainingQuota: quota.remainingRequests,
         });
       }
     }
 
-    return this.finishRequest(req, {
+    if (gw.blockDangerousCommands) {
+      const hit = detectDangerousCommand(req.args);
+      if (hit) {
+        return finish({
+          decision: 'deny',
+          allowed: false,
+          reasons: [hit],
+          ruleHits: ['FS-GW-DANGEROUS-CMD'],
+          remainingQuota: quota.remainingRequests,
+        });
+      }
+    }
+
+    if (gw.blockSSRF) {
+      const hit = precomputedSsrf === undefined ? detectSSRF(req.args) : precomputedSsrf;
+      if (hit) {
+        return finish({
+          decision: 'deny',
+          allowed: false,
+          reasons: [hit],
+          ruleHits: ['FS-GW-SSRF'],
+          remainingQuota: quota.remainingRequests,
+        });
+      }
+    }
+
+    // 4. The call will run, so charge it now. Denied calls never reach this.
+    const charged = this.limiter.consume(req.agentId, agentPolicy?.rateLimit ?? gw.rateLimit, req.cost ?? 1);
+    if (!charged.allowed) {
+      return finish({
+        decision: 'rate_limit',
+        allowed: false,
+        reasons: [charged.reason ?? 'Fair-usage quota exceeded'],
+        ruleHits: ['FS-GW-RATE-LIMIT'],
+        remainingQuota: charged.remainingRequests,
+      });
+    }
+
+    // 5. Secret redaction in request args
+    if (gw.redactSecrets) {
+      const { redacted, hit } = redactSecretsInPayload(req.args);
+      if (hit) {
+        return finish({
+          decision: 'redact',
+          allowed: true,
+          reasons: ['Secret pattern redacted from tool arguments'],
+          ruleHits: ['FS-GW-SECRET-REDACTED'],
+          redactedPayload: redacted,
+          remainingQuota: charged.remainingRequests,
+        });
+      }
+    }
+
+    return finish({
       decision: 'allow',
       allowed: true,
       reasons: [],
       ruleHits: [],
       redactedPayload: req.args,
-      remainingQuota: quota.remainingRequests,
+      remainingQuota: charged.remainingRequests,
     });
   }
 
@@ -198,7 +227,7 @@ export class FairShieldGuard {
   ): Promise<GuardVerdict> {
     const base = await this.evaluateRequestAsync(req);
     if (!base.allowed) {
-      return base;
+      return this.finishRequest(req, base);
     }
     const sem = await semanticEvaluator({ ...req, args: (base.redactedPayload as Record<string, unknown>) ?? req.args });
     if (sem.block) {
@@ -210,11 +239,21 @@ export class FairShieldGuard {
         ...(base.remainingQuota !== undefined ? { remainingQuota: base.remainingQuota } : {}),
       });
     }
-    return base;
+    return this.finishRequest(req, base);
   }
 
   evaluateResponse(check: ToolResponseCheck): GuardVerdict {
     const gw = this.config.gateway;
+    if (!this.findAgentPolicy(check.agentId) && gw.allowUnknownAgents !== true) {
+      const verdict: GuardVerdict = {
+        decision: 'deny',
+        allowed: false,
+        reasons: [`Unknown agent "${check.agentId}"`],
+        ruleHits: ['FS-GW-UNKNOWN-AGENT'],
+      };
+      this.auditLog.record({ agentId: check.agentId, tool: check.tool, phase: 'response', decision: 'deny', reasons: verdict.reasons });
+      return verdict;
+    }
     let payload = check.response;
     const reasons: string[] = [];
     const ruleHits: string[] = [];
@@ -277,41 +316,39 @@ export class FairShieldGuard {
 
   /**
    * Records an unauthenticated or rejected auth attempt in the hash-chained audit log.
+   */
+  /**
+   * Records a rejected auth attempt in the hash-chained audit log.
    *
    * Unauthenticated traffic is attacker-controlled, so it is capped: past the
-   * per-address or per-window limit the entry is dropped instead of written,
-   * and the drop count is exposed via `getDroppedAuthFailureCount()`.
-   * Returns whether the attempt was written to the log.
+   * per-address or per-window limit the entry is dropped instead of written.
+   * Returns whether the attempt was written.
    */
-  recordAuthFailure(endpoint: string, remoteAddress = 'unknown'): boolean {
+  recordAuthFailure(endpoint: string, reason = 'Unauthorized: valid Bearer token required', remoteAddress = 'unknown'): boolean {
     const now = Date.now();
     if (now - this.authFailureWindowStartMs >= this.authFailureWindowMs) {
       this.authFailureWindowStartMs = now;
       this.authFailureWindowCount = 0;
       this.authFailureBuckets.clear();
     }
-
     const existing = this.authFailureBuckets.get(remoteAddress);
     const bucket: AuthFailureBucket =
-      existing && now - existing.windowStartMs < this.authFailureWindowMs
-        ? existing
-        : { windowStartMs: now, count: 0 };
-
+      existing && now - existing.windowStartMs < this.authFailureWindowMs ? existing : { windowStartMs: now, count: 0 };
     if (bucket.count >= this.maxAuthFailuresPerAddress || this.authFailureWindowCount >= this.maxAuthFailuresPerWindow) {
       this.authFailuresDropped++;
       return false;
     }
-
     bucket.count += 1;
     this.authFailureBuckets.set(remoteAddress, bucket);
     this.authFailureWindowCount += 1;
 
     this.auditLog.record({
       agentId: 'unauthenticated',
+      // path only: a query string is attacker-controlled text, not a tool name
       tool: (endpoint.split('?')[0] ?? '/').slice(0, 200) || '/',
       phase: 'request',
       decision: 'deny',
-      reasons: ['Unauthorized: valid Bearer token required'],
+      reasons: [reason],
     });
     return true;
   }

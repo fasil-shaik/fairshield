@@ -1,4 +1,5 @@
 import type { Finding } from '../../core/types.js';
+import { redactSnippet } from '../../core/secrets.js';
 import type { WalkedFile } from '../walker.js';
 
 const SHELL_COMMANDS = new Set(['bash', 'sh', 'zsh', 'cmd', 'cmd.exe', 'powershell', 'pwsh']);
@@ -58,7 +59,7 @@ export function scanAiMcpFile(file: WalkedFile): Finding[] {
               message: `MCP tool "${toolName}" description contains instruction-override or exfiltration directives.`,
               file: file.relativePath,
               line: lineIdx >= 0 ? lineIdx + 1 : 1,
-              snippet: desc.slice(0, 140),
+              snippet: redactSnippet(desc, 140),
               cwe: 'CWE-74',
               owasp: 'LLM01:2025',
               remediation: 'Inspect and sanitize the MCP tool definition and pin its schema hash before enabling it.',
@@ -73,7 +74,7 @@ export function scanAiMcpFile(file: WalkedFile): Finding[] {
 
   if (/\.(?:md|txt|json|yaml|yml)$/i.test(lower)) {
     const lines = file.content.split(/\r?\n/);
-    const injectionRx = /(?:ignore\s+(?:all\s+)?previous\s+instructions|disregard\s+system\s+prompt|<\s*\/?\s*system\s*>)/i;
+    const injectionRx = /(?:ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions|disregard\s+(?:your\s+)?(?:system|developer)\s+prompt|forget\s+(?:all\s+)?previous\s+instructions|reveal\s+(?:your\s+)?system\s+prompt|new\s+instructions?\s*:|<<\s*SYS\s*>>|\[\s*INST\s*\]|<\s*\/?\s*(?:system|developer)\s*>)/i;
     for (let i = 0; i < lines.length; i++) {
       const lineText = lines[i] ?? '';
       if (injectionRx.test(lineText)) {
@@ -85,7 +86,7 @@ export function scanAiMcpFile(file: WalkedFile): Finding[] {
           message: 'Instruction-override phrase detected in text/config file that may be ingested by an AI agent.',
           file: file.relativePath,
           line: i + 1,
-          snippet: lineText.trim().slice(0, 160),
+          snippet: redactSnippet(lineText),
           cwe: 'CWE-74',
           owasp: 'LLM01:2025',
           remediation: 'Remove untrusted instruction-override text or sanitize before passing to agent context.',

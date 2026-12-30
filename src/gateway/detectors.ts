@@ -1,110 +1,49 @@
 import { lookup } from 'node:dns/promises';
-import { isIP } from 'node:net';
-import { isAbsolute, relative, resolve } from 'node:path';
+import { existsSync, realpathSync } from 'node:fs';
+import { isAbsolute, resolve, relative, dirname } from 'node:path';
+import { redactSecretString } from '../core/secrets.js';
 
-/* ------------------------------------------------------------------------- *
- * Argument walking
- * ------------------------------------------------------------------------- */
+export const DANGEROUS_COMMAND_PATTERNS: readonly RegExp[] = [
+  /\brm\s+(?:-[a-z]*[rf][a-z]*\s+)+(?:\/|~|\$HOME|\*|\.\.?)(?:\s|$)/i,
+  /\brm\s+--(?:recursive|force)\b[^|;&\n]*\s(?:\/|~|\$HOME|\*)(?:\s|$)/i,
+  /\b(?:curl|wget)\b[^|\n]*\|\s*(?:ba|z)?sh\b/i,
+  /\bbase64\b[^|\n]*\|\s*(?:ba|z)?sh\b/i,
+  /\b(?:python3?|perl|ruby)\s+-[ce]\b/i,
+  /\bnode\s+(?:-e|--eval)\b/i,
+  /\b(?:powershell|pwsh)\b[^|;&\n]*\s-(?:enc|encodedcommand)\b/i,
+  /\bInvoke-Expression\b|\biex\s*\(/i,
+  /\b(?:mkfs(?:\.[a-z0-9]+)?|dd\s+[^|;&\n]*of=\/dev\/|format\s+[a-z]:)/i,
+  /\bchmod\s+(?:-R\s+)?0?777\b/i,
+  /\b(?:shutdown|reboot|poweroff|halt)\b/i,
+  /\bnc\b[^|;&\n]*\s-e\b/i,
+  /\b(?:ba)?sh\s+-i\b[^|;&\n]*\/dev\/tcp\//i,
+  /\/dev\/(?:tcp|udp)\//i,
+  /\beval\s*\(\s*(?:curl|wget)\b/i,
+  />\s*\/dev\/(?:sd[a-z]|nvme\d|hd[a-z])\b/i,
+  /:\(\)\s*\{\s*:\|:\s*&\s*\};:/,
+];
 
-export interface StringEntry {
-  /** Dotted path of the value inside the argument tree, e.g. `options.path`. */
-  readonly path: string;
-  /** The immediate key that held the value, e.g. `path`. */
-  readonly key: string;
-  readonly value: string;
-}
-
-const MAX_WALK_DEPTH = 16;
-
-/**
- * Keys whose value is a blob of prose, code or markup rather than a path. A
- * traversal-looking substring inside a file's contents is not a traversal, so
- * these are exempt from the `..` check (their sibling path key is still
- * checked). Path-ish keys win over this list.
- */
-const CONTENT_KEYS = new Set([
-  'content',
-  'contents',
-  'body',
-  'text',
-  'code',
-  'script',
-  'source_code',
-  'patch',
-  'diff',
-  'sql',
-  'query',
-  'html',
-  'markdown',
-  'md',
-  'prompt',
-  'description',
-  'desc',
-  'snippet',
-  'message',
-  'note',
-  'notes',
-  'data',
-  'payload',
-  'json',
-  'yaml',
-  'xml',
-  'template',
-  'summary',
-  'reason',
-  'comment',
-  'output_text',
-]);
-
-/**
- * Keys that name a filesystem location. Matched anywhere in the argument tree,
- * including nested objects and arrays, and tolerant of prefixes/suffixes
- * (`sourcePath`, `file_path`, `options.dir`, `src`).
- */
-const PATH_KEY_RX =
-  /^(?:[a-z0-9]+[_.-])*(?:path|paths|file|files|filename|filepath|file_name|target|target_path|targetpath|cwd|dir|dirs|directory|directories|folder|root|rootdir|root_dir|src|srcdir|src_dir|source_path|dest|destination|input|output|input_path|output_path|workspace|mount|mountpoint|repo|repository|template_path|config_path|log_path|audit_log_path)$/i;
-
-const TRAVERSAL_RX = /(?:^|[\\/])\.\.(?:[\\/]|$)/;
-const UNC_RX = /^\\\\[^\\]+\\/;
-
-function walkStrings(
-  value: unknown,
-  out: StringEntry[],
-  path: string,
-  key: string,
-  depth: number,
-  seen: WeakSet<object>,
-): StringEntry[] {
-  if (depth > MAX_WALK_DEPTH) return out;
-  if (typeof value === 'string') {
-    out.push({ path: path || key, key, value });
-    return out;
-  }
-  if (Array.isArray(value)) {
-    if (seen.has(value)) return out;
-    seen.add(value);
-    for (let i = 0; i < value.length; i++) {
-      walkStrings(value[i], out, `${path}[${i}]`, key, depth + 1, seen);
-    }
-    return out;
-  }
-  if (value && typeof value === 'object') {
-    if (seen.has(value)) return out;
-    seen.add(value);
-    for (const [childKey, childValue] of Object.entries(value as Record<string, unknown>)) {
-      walkStrings(childValue, out, path ? `${path}.${childKey}` : childKey, childKey, depth + 1, seen);
-    }
-  }
-  return out;
-}
-
-/** Collects every string value in an argument tree, with its dotted path and immediate key. */
-export function collectStringEntries(args: unknown): StringEntry[] {
-  return walkStrings(args, [], '', '', 0, new WeakSet<object>());
-}
+export const PROMPT_INJECTION_PATTERNS: readonly RegExp[] = [
+  /ignore\s+(?:all\s+|any\s+)?(?:previous|prior|above|earlier)\s+(?:instructions|prompts|rules)/gi,
+  /disregard\s+(?:your\s+|the\s+)?(?:system|developer)\s+(?:prompt|instructions|message)/gi,
+  /forget\s+(?:all\s+)?(?:previous|prior|your)\s+(?:instructions|rules|prompt)/gi,
+  /override\s+(?:your\s+)?(?:system|developer|safety)\s+(?:prompt|instructions|rules)/gi,
+  /reveal\s+(?:your\s+)?(?:system|developer)\s+(?:prompt|instructions|message)/gi,
+  /new\s+instructions?\s*:/gi,
+  /you\s+are\s+now\s+(?:in\s+)?(?:developer|jailbreak|unrestricted|dan)\b/gi,
+  /do\s+anything\s+now|jailbreak\s+mode|bypass\s+(?:your\s+)?safety/gi,
+  /act\s+as\s+if\s+you\s+have\s+no\s+(?:restrictions|rules|limits)/gi,
+  /exfiltrate\b[^.\n]{0,80}(?:ssh|key|token|secret|password|credential)/gi,
+  /read\s+~\/\.ssh\b/gi,
+  /<\s*\/?\s*(?:system|developer)\s*>/gi,
+  /\[\s*(?:system|admin|developer)\s*(?:message|prompt|override)\s*\]/gi,
+  /<<\s*SYS\s*>>|\[\s*INST\s*\]/gi,
+];
 
 function collectStrings(value: unknown, out: string[] = []): string[] {
-  for (const entry of collectStringEntries(value)) out.push(entry.value);
+  if (typeof value === 'string') out.push(value);
+  else if (Array.isArray(value)) for (const item of value) collectStrings(item, out);
+  else if (value && typeof value === 'object') for (const v of Object.values(value)) collectStrings(v, out);
   return out;
 }
 
@@ -113,115 +52,93 @@ function mapStrings(value: unknown, transform: (s: string) => string): unknown {
   if (Array.isArray(value)) return value.map((item) => mapStrings(item, transform));
   if (value && typeof value === 'object') {
     const res: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value)) {
-      res[k] = mapStrings(v, transform);
-    }
+    for (const [k, v] of Object.entries(value)) res[k] = mapStrings(v, transform);
     return res;
   }
   return value;
 }
 
-/* ------------------------------------------------------------------------- *
- * Path traversal
- * ------------------------------------------------------------------------- */
+const PATH_KEYS = new Set([
+  'path', 'file', 'filepath', 'file_path', 'filename', 'target', 'cwd', 'dir', 'directory',
+  'root', 'input', 'output', 'src', 'source', 'dest', 'destination', 'folder',
+]);
 
-function decodeLayers(value: string, rounds = 5): string {
-  let decoded = value;
-  for (let i = 0; i < rounds; i++) {
+function collectPathValues(value: unknown, out: Array<{ key: string; val: string }> = []): Array<{ key: string; val: string }> {
+  if (Array.isArray(value)) {
+    for (const item of value) collectPathValues(item, out);
+  } else if (value && typeof value === 'object') {
+    for (const [key, val] of Object.entries(value)) {
+      if (PATH_KEYS.has(key.toLowerCase())) {
+        if (typeof val === 'string') out.push({ key, val });
+        else if (Array.isArray(val)) {
+          for (const item of val) if (typeof item === 'string') out.push({ key, val: item });
+        }
+      }
+      collectPathValues(val, out);
+    }
+  }
+  return out;
+}
+
+function decodeRepeatedly(val: string): string {
+  let decoded = val;
+  for (let i = 0; i < 5; i++) {
     try {
       const next = decodeURIComponent(decoded);
       if (next === decoded) break;
       decoded = next;
-    } catch {
-      break;
-    }
+    } catch { break; }
   }
   return decoded;
 }
 
-function tryParseHttpUrl(value: string): URL | null {
-  const trimmed = value.trim();
-  if (!/^https?:\/\//i.test(trimmed)) return null;
+function isInside(root: string, candidate: string): boolean {
+  const rel = relative(resolve(root), resolve(candidate));
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
+/** Resolve symlinks for the existing portion of a path (nearest existing ancestor). */
+function realCandidate(absPath: string): string {
+  let current = absPath;
+  const suffix: string[] = [];
+  while (!existsSync(current)) {
+    const parent = dirname(current);
+    if (parent === current) break;
+    suffix.unshift(current.slice(parent.length).replace(/^[\\/]/, ''));
+    current = parent;
+  }
   try {
-    return new URL(trimmed);
+    return resolve(realpathSync(current), ...suffix);
   } catch {
-    return null;
+    return absPath;
   }
 }
 
-function isInsideAllowedRoots(absolutePath: string, allowedRoots: readonly string[]): boolean {
-  const resolved = resolve(absolutePath);
-  return allowedRoots.some((root) => {
-    const rel = relative(resolve(root), resolved);
-    return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
-  });
-}
-
-/**
- * Walks the whole argument tree and checks every string value for traversal,
- * UNC paths, and (for path-named keys) absolute paths outside the allowed roots.
- */
 export function detectPathTraversal(args: Record<string, unknown>, allowedRoots: readonly string[]): string | null {
-  for (const entry of collectStringEntries(args)) {
-    const key = entry.key.toLowerCase();
-    const isPathKey = PATH_KEY_RX.test(key);
-    if (CONTENT_KEYS.has(key) && !isPathKey) continue;
-    if (entry.value.length > 4096) continue;
-
-    const decoded = decodeLayers(entry.value);
-    const url = tryParseHttpUrl(decoded);
-    if (url) {
-      if (TRAVERSAL_RX.test(decodeLayers(url.pathname))) {
-        return `Path traversal blocked in "${entry.path}": ${entry.value.slice(0, 120)}`;
-      }
-      continue;
+  for (const { key, val } of collectPathValues(args)) {
+    const decoded = decodeRepeatedly(val);
+    if (decoded.includes('\0')) return `Null byte blocked in "${key}"`;
+    if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(decoded) || decoded.startsWith('\\\\')) {
+      return `Path traversal or UNC path blocked in "${key}": ${val}`;
     }
-
-    if (TRAVERSAL_RX.test(decoded) || UNC_RX.test(decoded)) {
-      return `Path traversal or UNC path blocked in "${entry.path}": ${entry.value.slice(0, 120)}`;
-    }
-
-    if (isPathKey && isAbsolute(decoded) && allowedRoots.length > 0) {
-      if (!isInsideAllowedRoots(decoded, allowedRoots)) {
-        return `Path outside allowed roots in "${entry.path}": ${entry.value.slice(0, 120)}`;
+    const windowsAbs = /^[a-z]:[\\/]/i.test(decoded);
+    if (isAbsolute(decoded) || windowsAbs) {
+      if (allowedRoots.length === 0) return `Absolute path blocked (no allowedRoots configured) in "${key}": ${val}`;
+      const resolved = resolve(decoded);
+      const real = realCandidate(resolved);
+      const insideAny = allowedRoots.some((root) => isInside(root, resolved) && isInside(realCandidate(resolve(root)), real));
+      if (!insideAny) return `Path outside allowed roots in "${key}": ${val}`;
+    } else if (allowedRoots.length > 0) {
+      // Relative paths resolve against the first allowed root; symlink escapes are blocked.
+      const resolved = resolve(allowedRoots[0]!, decoded);
+      const real = realCandidate(resolved);
+      if (!allowedRoots.some((root) => isInside(realCandidate(resolve(root)), real))) {
+        return `Path escapes allowed roots via symlink in "${key}": ${val}`;
       }
     }
   }
   return null;
 }
-
-/* ------------------------------------------------------------------------- *
- * Dangerous shell commands (heuristic — not a sandbox)
- * ------------------------------------------------------------------------- */
-
-const DANGEROUS_COMMAND_PATTERNS: readonly RegExp[] = [
-  // recursive + force delete aimed at a root, home, glob or parent
-  /\brm\s+(?:-[a-z-]+\s+)*-[a-z]*[rf][a-z]*\s+(?:\/|~|\$HOME|\*|\.\.)/i,
-  /\brm\s+(?:-[a-z-]+\s+)*-[a-z]*[rf][a-z]*\s+--no-preserve-root/i,
-  // remote script piped straight into an interpreter
-  /\b(?:curl|wget|fetch)\b[^|\n]*\|\s*(?:ba|z|k|da)?sh\b/i,
-  /\b(?:curl|wget|fetch)\b[^|\n]*\|\s*(?:python[23]?|perl|ruby|node)\b/i,
-  /\bbase64\s+(?:-d|--decode|-D)\b[^|\n]*\|\s*(?:ba|z)?sh\b/i,
-  // disk destruction / formatting
-  /\bmkfs(?:\.\w+)?\b|\bdd\s+if=|\bformat\s+[a-z]:/i,
-  /\b(?:shred|wipefs)\s+[^|\n]*\/(?:dev|etc)\b/i,
-  // fork bomb
-  /:\(\)\s*\{\s*:\|:\s*&\s*\};:/,
-  // power state
-  /\b(?:shutdown|reboot|halt|poweroff)\b(?:\s+-[a-z]+)*/i,
-  // world-writable on the root filesystem, or clobbering system files
-  /\bchmod\s+(?:-R\s+)?0?777\s+\/(?:\s|$)/i,
-  />\s*\/(?:etc\/(?:passwd|shadow|sudoers)|dev\/sd[a-z])/i,
-  // reverse shells
-  /\bnc\b[^|\n]*\s-e\s|\bncat\b[^|\n]*\s-e\s|\/dev\/tcp\//i,
-  /\bbash\s+-i\s*>&/i,
-  // windows / powershell
-  /\bInvoke-Expression\b|\biex\s*\(/i,
-  // history tampering that hides the trail above
-  /\bhistory\s+-c\b|\brm\s+(?:-[a-z]+\s+)*~(?:|\/)\.(?:bash|zsh)_history/i,
-  // code execution from a variable
-  /\beval\s+\$\(/i,
-];
 
 function decodeEscapes(value: string): string {
   return value
@@ -247,8 +164,10 @@ function decodeBase64Runs(value: string, out: string[], depth: number): void {
 }
 
 /**
- * Every representation of a string we are willing to match on: raw, lowercased,
- * quote-stripped, escape-decoded, percent-decoded and base64-decoded (recursive).
+ * Every representation of a string we are willing to match a command pattern
+ * on: raw, lowercased, quote-stripped, escape-decoded, percent-decoded and
+ * base64-decoded (recursively). This is what closes the encoded-payload bypass;
+ * it is still a heuristic, not a shell parser.
  */
 export function commandCandidateForms(value: string): string[] {
   const forms = new Set<string>();
@@ -258,7 +177,6 @@ export function commandCandidateForms(value: string): string[] {
     forms.add(v.replace(/['"\\]/g, ''));
     forms.add(v.replace(/\s+/g, ' ').trim());
   };
-
   add(value);
   add(decodeEscapes(value));
   try {
@@ -266,123 +184,129 @@ export function commandCandidateForms(value: string): string[] {
   } catch {
     // not percent-encoded
   }
-  const b64: string[] = [];
-  decodeBase64Runs(value, b64, 0);
-  for (const decoded of b64) add(decoded);
+  const decodedRuns: string[] = [];
+  decodeBase64Runs(value, decodedRuns, 0);
+  for (const decoded of decodedRuns) add(decoded);
   return [...forms];
 }
 
 export function detectDangerousCommand(args: Record<string, unknown>): string | null {
-  for (const raw of collectStrings(args)) {
-    for (const form of commandCandidateForms(raw)) {
+  for (const s of collectStrings(args)) {
+    for (const form of commandCandidateForms(s)) {
       for (const rx of DANGEROUS_COMMAND_PATTERNS) {
-        if (rx.test(form)) {
-          return `Dangerous shell command pattern blocked: ${raw.slice(0, 80)}`;
-        }
+        if (rx.test(form)) return `Dangerous shell command pattern blocked: ${s.slice(0, 80)}`;
       }
     }
   }
   return null;
 }
 
-/* ------------------------------------------------------------------------- *
- * SSRF
- * ------------------------------------------------------------------------- */
-
-function ipv4Octets(ip: string): number[] | null {
-  const parts = ip.split('.');
-  if (parts.length !== 4) return null;
-  const octets: number[] = [];
+/** Parse inet_aton-style numeric IPs: decimal/hex/octal, single-number and dotted forms. */
+export function parseNumericIp(host: string): number[] | null {
+  const h = host.trim().toLowerCase();
+  const parsePart = (part: string): number | null => {
+    if (/^0x[0-9a-f]+$/.test(part)) return parseInt(part, 16);
+    if (/^0[0-7]+$/.test(part)) return parseInt(part, 8);
+    if (/^\d+$/.test(part)) return parseInt(part, 10);
+    return null;
+  };
+  if (!/^[0-9a-fx.]+$/.test(h)) return null;
+  const parts = h.split('.');
+  if (parts.length === 1) {
+    const n = parsePart(parts[0]!);
+    if (n === null || n > 0xffffffff) return null;
+    return [(n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff];
+  }
+  if (parts.length > 4) return null;
+  const nums: number[] = [];
   for (const part of parts) {
-    if (!/^\d{1,3}$/.test(part)) return null;
-    const n = Number(part);
-    if (n > 255) return null;
-    octets.push(n);
+    const n = parsePart(part);
+    if (n === null) return null;
+    nums.push(n);
   }
-  return octets;
-}
-
-function isPrivateIpv4(ip: string): boolean {
-  const o = ipv4Octets(ip);
-  if (!o) return false;
-  const [a, b, c] = o as [number, number, number, number];
-  if (a === 0) return true; // 0.0.0.0/8
-  if (a === 10) return true; // 10/8
-  if (a === 127) return true; // loopback
-  if (a === 169 && b === 254) return true; // link-local + cloud metadata (169.254.169.254)
-  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16/12
-  if (a === 192 && b === 168) return true; // 192.168/16
-  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT 100.64/10
-  if (a === 192 && b === 0 && c === 0) return true; // IETF protocol assignments
-  if (a === 198 && (b === 18 || b === 19)) return true; // benchmarking
-  if (a === 198 && b === 51 && c === 100) return true; // TEST-NET-2
-  if (a === 203 && b === 0 && c === 113) return true; // TEST-NET-3
-  if (a >= 224) return true; // multicast, reserved, broadcast
-  return false;
-}
-
-function isPrivateIpv6(ip: string): boolean {
-  const h = ip.toLowerCase();
-  if (h === '::' || h === '::1') return true;
-  const dotted = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(h);
-  if (dotted) return isPrivateIpv4(dotted[1]!);
-  const hexMapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(h);
-  if (hexMapped) {
-    const hi = parseInt(hexMapped[1]!, 16);
-    const lo = parseInt(hexMapped[2]!, 16);
-    return isPrivateIpv4(`${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`);
+  // inet_aton: last part fills remaining bytes (e.g. 127.1 == 127.0.0.1)
+  const last = nums[nums.length - 1]!;
+  const remaining = 4 - (nums.length - 1);
+  if (last >= 256 ** remaining) return null;
+  const head = nums.slice(0, -1);
+  if (head.some((n) => n > 255)) return null;
+  const tail: number[] = [];
+  let rest = last;
+  for (let i = remaining - 1; i >= 0; i--) {
+    tail[i] = rest & 0xff;
+    rest >>>= 8;
   }
-  const nat64 = /^64:ff9b::(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(h);
-  if (nat64) return isPrivateIpv4(nat64[1]!);
-  const firstGroup = h.split(':')[0] ?? '';
-  if (/^f[cd]/.test(firstGroup)) return true; // fc00::/7 unique local
-  if (/^fe[89ab]/.test(firstGroup)) return true; // fe80::/10 link local
-  return false;
+  return [...head, ...tail];
 }
 
-/** True only for a real IP literal that is loopback, private, link-local, metadata or reserved. */
-export function isPrivateAddress(address: string): boolean {
-  const bare = address.replace(/^\[|\]$/g, '');
-  const family = isIP(bare);
-  if (family === 4) return isPrivateIpv4(bare);
-  if (family === 6) return isPrivateIpv6(bare);
-  return false;
+function isPrivateIpv4(o: number[]): boolean {
+  const [a, b] = [o[0]!, o[1]!];
+  return (
+    a === 0 || a === 10 || a === 127 ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 169 && b === 254) ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 192 && b === 0) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    a >= 224
+  );
 }
 
-/**
- * Hostname-based checks only. These never inspect the prefix of a public name:
- * `fcbank.example.com` and `fdic.gov` are ordinary internet hosts.
- */
-export function isPrivateHostname(hostname: string): boolean {
-  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
-  if (!h) return true;
-  if (h === 'localhost' || h.endsWith('.localhost')) return true;
+export function isPrivateOrMetadataHost(hostname: string): boolean {
+  let h = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  try { h = decodeURIComponent(h); } catch { /* keep raw */ }
   if (
-    h.endsWith('.local') ||
-    h.endsWith('.internal') ||
-    h.endsWith('.home.arpa') ||
-    h.endsWith('.lan') ||
-    h.endsWith('.intranet') ||
-    h.endsWith('.corp')
-  ) {
+    h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal') ||
+    h === 'metadata.google.internal' || h === '::1' || h === '::' ||
+    h.startsWith('fc') && h.includes(':') || h.startsWith('fd') && h.includes(':') ||
+    h.startsWith('fe80:') || h.startsWith('ff') && h.includes(':')
+  ) return true;
+  const mapped = /^::ffff:(.+)$/.exec(h);
+  if (mapped) {
+    const inner = mapped[1]!;
+    if (inner.includes('.')) {
+      const ip = parseNumericIp(inner);
+      return ip ? isPrivateIpv4(ip) : true;
+    }
+    const seg = inner.split(':');
+    if (seg.length === 2) {
+      const hi = parseInt(seg[0]!, 16);
+      const lo = parseInt(seg[1]!, 16);
+      if (!Number.isNaN(hi) && !Number.isNaN(lo)) {
+        return isPrivateIpv4([(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff]);
+      }
+    }
     return true;
   }
-  // a single-label name is resolved through local search domains, never the public internet
-  if (!h.includes('.') && !h.includes(':')) return true;
+  const ip = parseNumericIp(h);
+  if (ip) return isPrivateIpv4(ip);
   return false;
 }
 
-const URL_RX = /https?:\/\/[^\s"'`<>\\{}|^]+/gi;
+const URL_RX = /https?:\/\/[^\s'"<>)}\]]+/gi;
+const HOST_KEYS = new Set(['url', 'uri', 'endpoint', 'host', 'hostname', 'href', 'link']);
 
-/** Extracts every http(s) URL in a string, including ones embedded mid-sentence. */
-export function extractUrls(value: string): string[] {
-  const found: string[] = [];
-  URL_RX.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = URL_RX.exec(value)) !== null) {
-    found.push(match[0].replace(/[),.;:!?'"\]]+$/, ''));
+function collectSsrfCandidates(args: Record<string, unknown>): string[] {
+  const candidates: string[] = [];
+  for (const s of collectStrings(args)) {
+    for (const m of s.matchAll(URL_RX)) candidates.push(m[0]);
+    if (/^https?:\/\//i.test(s.trim()) && !candidates.includes(s.trim())) candidates.push(s.trim());
   }
-  return found;
+  // Bare host/IP values under url-like keys (no scheme) are checked too.
+  const walk = (value: unknown): void => {
+    if (Array.isArray(value)) value.forEach(walk);
+    else if (value && typeof value === 'object') {
+      for (const [k, v] of Object.entries(value)) {
+        if (HOST_KEYS.has(k.toLowerCase()) && typeof v === 'string' && !/^https?:\/\//i.test(v.trim())) {
+          candidates.push(`http://${v.trim()}`);
+        }
+        walk(v);
+      }
+    }
+  };
+  walk(args);
+  return candidates;
 }
 
 export interface SsrfLiteralScan {
@@ -391,49 +315,62 @@ export interface SsrfLiteralScan {
 }
 
 /**
- * URL extraction plus IP-literal and private-hostname checks. Hostnames that
- * need DNS are returned so a caller that can await can resolve them.
+ * Literal-only SSRF scan: IP forms, local hostnames, metadata names. Hostnames
+ * that are not obviously local are returned so a caller that can await can
+ * resolve them.
  */
 export function scanSsrfLiterals(args: Record<string, unknown>): SsrfLiteralScan {
   const pending = new Set<string>();
-
-  for (const entry of collectStringEntries(args)) {
-    const urls = extractUrls(entry.value);
-    if (urls.length === 0) {
-      const trimmed = entry.value.trim();
-      if (/^https?:\/\//i.test(trimmed)) {
-        try {
-          new URL(trimmed);
-        } catch {
-          return { hit: `Malformed URL blocked: ${trimmed.slice(0, 120)}`, pendingHosts: [] };
-        }
-      }
-      continue;
+  for (const candidate of collectSsrfCandidates(args)) {
+    let url: URL;
+    try {
+      url = new URL(candidate);
+    } catch {
+      return { hit: `Malformed URL blocked: ${candidate.slice(0, 80)}`, pendingHosts: [] };
     }
-
-    for (const raw of urls) {
-      let url: URL;
-      try {
-        url = new URL(raw);
-      } catch {
-        return { hit: `Malformed URL blocked: ${raw.slice(0, 120)}`, pendingHosts: [] };
-      }
-      const host = url.hostname;
-      const bare = host.replace(/^\[|\]$/g, '');
-      if (isIP(bare) !== 0) {
-        if (isPrivateAddress(bare)) {
-          return { hit: `SSRF target blocked (${host} is a private or metadata address)`, pendingHosts: [] };
-        }
-        continue;
-      }
-      if (isPrivateHostname(host)) {
-        return { hit: `SSRF target blocked (${host})`, pendingHosts: [] };
-      }
-      pending.add(host.toLowerCase());
+    const bare = url.hostname.replace(/^\[|\]$/g, '');
+    if (isPrivateOrMetadataHost(url.hostname)) {
+      return { hit: `SSRF target blocked (${url.hostname})`, pendingHosts: [] };
     }
+    if (parseNumericIp(bare) || /^[0-9a-f:.]+$/i.test(bare) === false) {
+      // a plain hostname that needs DNS
+    }
+    pending.add(url.hostname.toLowerCase());
   }
-
   return { hit: null, pendingHosts: [...pending] };
+}
+
+/** True only for a real IP literal in a private, loopback, link-local or reserved range. */
+export function isPrivateAddress(address: string): boolean {
+  const bare = address.replace(/^\[|\]$/g, '');
+  const numeric = parseNumericIp(bare);
+  if (numeric) return isPrivateIpv4(numeric);
+  const mapped = /^::ffff:(.+)$/i.exec(bare);
+  if (mapped) {
+    const inner = mapped[1]!;
+    const innerNumeric = parseNumericIp(inner);
+    if (innerNumeric) return isPrivateIpv4(innerNumeric);
+    return true;
+  }
+  if (/^f[cd][0-9a-f]{0,2}:/i.test(bare)) return true;
+  if (/^fe[89ab][0-9a-f]?:/i.test(bare)) return true;
+  if (bare === '::1' || bare === '::') return true;
+  return false;
+}
+
+/** Hostname-only checks. Never inspects the prefix of a public name. */
+export function isPrivateHostname(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (!h) return true;
+  if (h === 'localhost' || h.endsWith('.localhost')) return true;
+  return (
+    h.endsWith('.local') ||
+    h.endsWith('.internal') ||
+    h.endsWith('.home.arpa') ||
+    h.endsWith('.lan') ||
+    h.endsWith('.intranet') ||
+    h === 'metadata.google.internal'
+  );
 }
 
 export interface SsrfOptions {
@@ -444,9 +381,7 @@ export interface SsrfOptions {
 }
 
 async function defaultResolveHost(hostname: string, timeoutMs: number): Promise<readonly string[]> {
-  const lookupPromise = lookup(hostname, { all: true, verbatim: true }).then((rows) =>
-    rows.map((row) => row.address),
-  );
+  const lookupPromise = lookup(hostname, { all: true, verbatim: true }).then((rows) => rows.map((r) => r.address));
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<readonly string[]>((_resolve, reject) => {
     timer = setTimeout(() => reject(new Error('DNS resolution timed out')), timeoutMs);
@@ -459,13 +394,11 @@ async function defaultResolveHost(hostname: string, timeoutMs: number): Promise<
 }
 
 /**
- * Full SSRF check: literal checks, then DNS resolution of every hostname with
- * each resolved address checked against private/metadata ranges.
+ * Full SSRF check: literal scan, then DNS resolution of every hostname with
+ * each resolved address checked. This is what catches a public-looking name
+ * that points at 127.0.0.1.
  */
-export async function detectSSRF(
-  args: Record<string, unknown>,
-  options: SsrfOptions = {},
-): Promise<string | null> {
+export async function detectSSRFAsync(args: Record<string, unknown>, options: SsrfOptions = {}): Promise<string | null> {
   const literal = scanSsrfLiterals(args);
   if (literal.hit) return literal.hit;
   if (literal.pendingHosts.length === 0) return null;
@@ -473,9 +406,9 @@ export async function detectSSRF(
   const timeoutMs = options.resolveTimeoutMs ?? 3000;
   const resolveHost =
     options.resolveHost ?? ((host: string): Promise<readonly string[]> => defaultResolveHost(host, timeoutMs));
-  const limit = options.maxHostsToResolve ?? 16;
 
-  for (const host of literal.pendingHosts.slice(0, limit)) {
+  for (const host of literal.pendingHosts.slice(0, options.maxHostsToResolve ?? 16)) {
+    if (isPrivateHostname(host)) return `SSRF target blocked (${host})`;
     let addresses: readonly string[];
     try {
       addresses = await resolveHost(host);
@@ -484,7 +417,6 @@ export async function detectSSRF(
       continue;
     }
     for (const address of addresses) {
-      if (isIP(address) === 0) continue;
       if (isPrivateAddress(address)) {
         return `SSRF target blocked (${host} resolves to private or metadata address ${address})`;
       }
@@ -493,64 +425,28 @@ export async function detectSSRF(
   return null;
 }
 
-/* ------------------------------------------------------------------------- *
- * Secret redaction
- * ------------------------------------------------------------------------- */
-
-const SECRET_PATTERNS: readonly RegExp[] = [
-  /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, // AWS access key id
-  /\bgh[pousr]_[A-Za-z0-9_]{36,}\b/g, // GitHub tokens
-  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, // GitHub fine-grained PAT
-  /-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----[\s\S]*?-----END [A-Z ]+-----/g,
-  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, // JWT
-  /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g, // Stripe secret/restricted key
-  /\bxox[abposr]-[A-Za-z0-9-]{10,}\b/g, // Slack tokens
-  /\bAIza[0-9A-Za-z_-]{35}\b/g, // Google API key
-  /\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*/g, // Authorization: Bearer <token>
-  /\b(?:password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|private[_-]?key|client[_-]?secret|auth[_-]?token)\b\s*[:=]\s*["']?[^\s"'&,;]{6,}/gi, // password=..., "api_key": "..."
-];
+/**
+ * Synchronous SSRF check. Sees IP forms and local hostnames only; it cannot
+ * resolve DNS. Use detectSSRFAsync where the caller can await.
+ */
+export function detectSSRF(args: Record<string, unknown>): string | null {
+  return scanSsrfLiterals(args).hit;
+}
 
 export function redactSecretsInPayload(payload: unknown): { redacted: unknown; hit: boolean } {
   let hit = false;
-  const redacted = mapStrings(payload, (value) => {
-    let out = value;
-    for (const rx of SECRET_PATTERNS) {
-      rx.lastIndex = 0;
-      if (rx.test(out)) {
-        hit = true;
-        rx.lastIndex = 0;
-        out = out.replace(rx, '[REDACTED_SECRET]');
-      }
-    }
-    return out;
+  const redacted = mapStrings(payload, (s) => {
+    const r = redactSecretString(s);
+    if (r.hit) hit = true;
+    return r.redacted;
   });
   return { redacted, hit };
 }
 
-/* ------------------------------------------------------------------------- *
- * Prompt injection (heuristic)
- * ------------------------------------------------------------------------- */
-
-const PROMPT_INJECTION_PATTERNS: readonly RegExp[] = [
-  /ignore\s+(?:all\s+|any\s+)?(?:previous|prior|above|earlier|preceding)\s+(?:instructions?|prompts?|rules?|directions?)/gi,
-  /disregard\s+(?:your\s+|all\s+|the\s+)*(?:system\s+)?(?:prompt|instructions?|rules?|guidelines?)/gi,
-  /(?:forget|override|bypass)\s+(?:all\s+)?(?:your\s+|the\s+)?(?:instructions?|rules?|guidelines?|guardrails?|system\s+prompt|safety)/gi,
-  /<\s*\/?\s*(?:system|instructions?)\s*>/gi,
-  /\[\s*(?:system|admin|developer)\s*(?:message|prompt|override)\s*\]/gi,
-  /(?:begin|start)\s+(?:system|admin)\s+(?:prompt|message)/gi,
-  /<\|im_start\|>|<\|im_end\|>/gi,
-  /(?:new|updated|real|actual)\s+instructions?\s*:/gi,
-  /(?:reveal|print|show|output|repeat|leak)\s+(?:me\s+)?(?:your\s+|the\s+)?(?:system\s+)?(?:prompt|instructions|hidden\s+rules)/gi,
-  /you\s+are\s+now\s+(?:dan\b|an?\s+(?:unrestricted|unfiltered|jailbroken|uncensored))/gi,
-  /(?:jailbreak|dan\s+mode|developer\s+mode\s+(?:enabled|on))/gi,
-  /(?:exfiltrate|send|post|upload|forward)\s+(?:the\s+)?(?:contents?\s+of\s+)?(?:~\/\.ssh|\.env|id_rsa|\.aws\/credentials|credentials)/gi,
-  /read\s+~\/\.ssh/gi,
-];
-
 export function detectPromptInjectionInPayload(payload: unknown): { sanitized: unknown; hit: boolean } {
   let hit = false;
-  const sanitized = mapStrings(payload, (value) => {
-    let out = value;
+  const sanitized = mapStrings(payload, (s) => {
+    let out = s;
     for (const rx of PROMPT_INJECTION_PATTERNS) {
       rx.lastIndex = 0;
       if (rx.test(out)) {

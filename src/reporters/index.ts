@@ -1,4 +1,30 @@
+import { redactSecretString } from '../core/secrets.js';
 import type { ScanResult } from '../core/types.js';
+
+/** Defense in depth: no reporter ever emits a raw secret, even from external adapters. */
+export function sanitizeScanResult(result: ScanResult): ScanResult {
+  return {
+    ...result,
+    findings: result.findings.map((f) => ({
+      ...f,
+      title: redactSecretString(f.title).redacted,
+      message: redactSecretString(f.message).redacted,
+      remediation: redactSecretString(f.remediation).redacted,
+      ...(f.snippet ? { snippet: redactSecretString(f.snippet).redacted } : {}),
+      ...(f.triage
+        ? {
+            triage: {
+              ...f.triage,
+              reason: redactSecretString(f.triage.reason).redacted,
+              ...(f.triage.suggestedPatch
+                ? { suggestedPatch: redactSecretString(f.triage.suggestedPatch).redacted }
+                : {}),
+            },
+          }
+        : {}),
+    })),
+  };
+}
 import { formatConsole } from './console.js';
 import { formatHtml } from './html.js';
 import { formatJson } from './json.js';
@@ -12,12 +38,8 @@ export function isReportFormat(value: string): value is ReportFormat {
   return (REPORT_FORMATS as readonly string[]).includes(value);
 }
 
-/**
- * Renders a scan result. Throws on an unknown format rather than returning
- * undefined, so a bad --format surfaces as a clear error instead of a crash
- * while writing the file.
- */
-export function formatReport(result: ScanResult, format: ReportFormat): string {
+export function formatReport(rawResult: ScanResult, format: ReportFormat): string {
+  const result = sanitizeScanResult(rawResult);
   switch (format) {
     case 'console':
       return formatConsole(result);
