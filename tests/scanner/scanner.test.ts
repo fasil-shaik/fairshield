@@ -92,4 +92,14 @@ describe('scanner', () => {
     expect(res.findings.some((f) => f.ruleId === 'FS-INJ-001' && f.file === 'login.ts')).toBe(true);
     expect(res.findings.some((f) => f.ruleId === 'FS-INJ-004')).toBe(false);
   });
+
+  it('ignores CSS select[...] template literals and RegExp.exec() false positives', async () => {
+    writeFileSync(
+      join(dir, 'ui.ts'),
+      'const sel = document.querySelector(`select[aria-label="${label}"]`);\nconst m = /^error (\\w+)/.exec(res[`c${i}`]);\n',
+    );
+    const res = await scanPath(dir);
+    expect(res.findings.some((f) => f.ruleId === 'FS-INJ-001')).toBe(false);
+    expect(res.findings.some((f) => f.ruleId === 'FS-INJ-003')).toBe(false);
+  });
 });
