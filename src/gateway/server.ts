@@ -8,6 +8,7 @@ import type {
   SemanticCheckConfig,
   ToolCallRequest,
 } from '../core/types.js';
+import { sendWebhookAlert } from './alerts.js';
 import { verifyAuditLog } from './audit-log.js';
 import { authenticateBearerToken } from './auth.js';
 import { renderDashboardHtml, renderDashboardLoginHtml } from './dashboard.js';
@@ -493,6 +494,13 @@ export async function startGatewayServer(config: FairShieldConfig): Promise<Star
               const check = verifyMcpToolPins(typedTools, pins);
               if (!check.valid) {
                 guard.evaluateResponse({ agentId: agent.agentId, tool: 'tools/list', response: upJson });
+                if (config.gateway.alertWebhookUrl) {
+                  void sendWebhookAlert(config.gateway.alertWebhookUrl, {
+                    source: 'gateway',
+                    title: `RUG PULL ALERT — MCP "${upstreamKey}" tools changed`,
+                    summary: `changed: ${check.changed.join(', ') || 'none'}; added: ${check.added.join(', ') || 'none'}`,
+                  });
+                }
                 sendJson(res, 403, {
                   jsonrpc: '2.0',
                   id: rpcId,

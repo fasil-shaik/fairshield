@@ -544,17 +544,28 @@ function isValidImageDataUri(s: string): boolean {
   if (buf.length > 7_500_000) return false;
   if (fmt === 'png') {
     if (buf.length < 16 || buf[0] !== 0x89 || buf[1] !== 0x50 || buf[2] !== 0x4e || buf[3] !== 0x47) return false;
-    const iend = buf.indexOf(Buffer.from([0x49, 0x45, 0x4e, 0x44]));
-    if (iend === -1 || buf.length - (iend + 8) > 64) return false;
-    // Reject PNGs carrying large tEXt/zTXt/iTXt steganography chunks (> 128 bytes)
-    for (const marker of ['tEXt', 'zTXt', 'iTXt']) {
-      const idx = buf.indexOf(Buffer.from(marker, 'ascii'));
-      if (idx >= 4) {
-        const chunkLen = buf.readUInt32BE(idx - 4);
-        if (chunkLen > 128) return false;
+    let offset = 8;
+    let sawIend = false;
+    let ancillaryBytes = 0;
+    while (offset + 12 <= buf.length) {
+      const len = buf.readUInt32BE(offset);
+      const type = buf.subarray(offset + 4, offset + 8).toString('ascii');
+      if (offset + 12 + len > buf.length) return false;
+      const isAncillary = (type.charCodeAt(0) & 0x20) !== 0;
+      const isPrivate = (type.charCodeAt(1) & 0x20) !== 0;
+      if (isPrivate) return false; // reject private/steganography PNG chunks
+      if (isAncillary) {
+        ancillaryBytes += len;
+        if (ancillaryBytes > 4096) return false;
       }
+      if (type === 'IEND') {
+        sawIend = true;
+        if (buf.length - (offset + 12) > 64) return false;
+        break;
+      }
+      offset += 12 + len;
     }
-    return true;
+    return sawIend;
   }
   if (fmt === 'jpeg' || fmt === 'jpg') {
     if (buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8 || buf[2] !== 0xff) return false;

@@ -7,6 +7,7 @@ import type {
 } from '../core/types.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
+import { analyzeResponseInjectionWithAi, type AiTriageOptions } from '../scanner/ai-triage.js';
 import { sendWebhookAlert } from './alerts.js';
 import { HashChainedAuditLog } from './audit-log.js';
 import {
@@ -437,6 +438,36 @@ export class FairShieldGuard {
   }
 
   /**
+   * Deterministic response check followed by opt-in AI prompt-injection advisory scan.
+   * Never overrides a deterministic deny; can only escalate an allowed response.
+   */
+  async evaluateResponseWithAiCheck(
+    check: ToolResponseCheck,
+    aiOptions: AiTriageOptions = {},
+  ): Promise<GuardVerdict> {
+    const base = this.evaluateResponse(check);
+    if (!base.allowed) return base;
+    const ai = await analyzeResponseInjectionWithAi(check.tool, base.redactedPayload ?? check.response, aiOptions);
+    if (ai.suspicious) {
+      const escalated: GuardVerdict = {
+        decision: 'deny',
+        allowed: false,
+        reasons: [...base.reasons, `AI response injection check: ${ai.reason}`],
+        ruleHits: [...base.ruleHits, 'FS-GW-AI-PROMPT-INJECTION'],
+      };
+      this.auditLog.record({
+        agentId: check.agentId,
+        tool: check.tool,
+        phase: 'response',
+        decision: escalated.decision,
+        reasons: escalated.reasons,
+      });
+      return escalated;
+    }
+    return base;
+  }
+
+  /**
    * Records an unauthenticated or rejected auth attempt in the hash-chained audit log.
    */
   /**
@@ -530,12 +561,18 @@ export class FairShieldGuard {
       reasons: verdict.reasons,
     });
     const webhookUrl = this.config.gateway.alertWebhookUrl;
-    if (webhookUrl && (verdict.decision === 'deny' || verdict.decision === 'require_approval')) {
-      void sendWebhookAlert(webhookUrl, {
-        source: 'gateway',
-        title: `${verdict.decision.toUpperCase()} — agent "${req.agentId}" tool "${req.tool}"`,
-        summary: verdict.reasons.join('; ') || 'Policy triggered',
-      });
+    if (webhookUrl) {
+      const maxBudget = this.config.gateway.rateLimit.maxBudgetPerWindow;
+      const costSpike = typeof req.cost === 'number' && maxBudget && req.cost >= maxBudget * 0.5;
+      if (verdict.decision === 'deny' || verdict.decision === 'require_approval' || costSpike) {
+        void sendWebhookAlert(webhookUrl, {
+          source: 'gateway',
+          title: costSpike
+            ? `COST ANOMALY — agent "${req.agentId}" tool "${req.tool}" (cost=${req.cost})`
+            : `${verdict.decision.toUpperCase()} — agent "${req.agentId}" tool "${req.tool}"`,
+          summary: verdict.reasons.join('; ') || `High cost call (${req.cost}/${maxBudget})`,
+        });
+      }
     }
     return verdict;
   }

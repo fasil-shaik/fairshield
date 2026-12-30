@@ -18,7 +18,7 @@ import { startGatewayServer } from '../gateway/server.js';
 import { formatReport, type ReportFormat } from '../reporters/index.js';
 import { parseSarifToScanResult } from '../reporters/sarif.js';
 import { runExternalAdapters, type ExternalAdapterName } from '../scanner/adapters.js';
-import { triageFindingsWithAi } from '../scanner/ai-triage.js';
+import { analyzeToolPoisoningWithAi, triageFindingsWithAi } from '../scanner/ai-triage.js';
 import { scanGitHistory } from '../scanner/git-history.js';
 import { scanPath } from '../scanner/index.js';
 import { queryOsvDependencies } from '../scanner/osv.js';
@@ -253,12 +253,39 @@ export async function runCli(
       const provider = getFlag(rest, '--ai-provider') === 'openai' ? 'openai' : 'ollama';
       const endpoint = getFlag(rest, '--ai-url');
       const model = getFlag(rest, '--ai-model');
-      extraFindings = await triageFindingsWithAi(targetDir, extraFindings, {
+      const aiOpts = {
         provider,
         ...(endpoint ? { endpoint } : {}),
         ...(model ? { model } : {}),
         ...(process.env['FAIRSHIELD_AI_API_KEY'] ? { apiKey: process.env['FAIRSHIELD_AI_API_KEY'] } : {}),
-      });
+      } as const;
+      extraFindings = await triageFindingsWithAi(targetDir, extraFindings, aiOpts);
+
+      for (const mcpName of ['mcp_config.json', '.mcp.json']) {
+        const mcpPath = join(resolve(targetDir), mcpName);
+        if (!existsSync(mcpPath)) continue;
+        try {
+          const parsed = JSON.parse(readFileSync(mcpPath, 'utf8')) as { tools?: Array<{ name?: string; description?: string }> };
+          for (const t of parsed.tools ?? []) {
+            if (!t.name || !t.description) continue;
+            const adv = await analyzeToolPoisoningWithAi(t.name, t.description, aiOpts);
+            if (adv.suspicious) {
+              extraFindings.push({
+                ruleId: 'FS-MCP-AI-001',
+                pack: 'ai-mcp',
+                severity: 'high',
+                title: `AI detected potential tool poisoning in "${t.name}"`,
+                message: adv.reason,
+                file: mcpName,
+                line: 1,
+                remediation: adv.suggestedFix ?? 'Inspect and sanitize the MCP tool description.',
+              });
+            }
+          }
+        } catch {
+          // ignore malformed mcp config
+        }
+      }
     }
 
     const counts = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };

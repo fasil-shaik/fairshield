@@ -129,11 +129,26 @@ export function scanPackageJson(file: WalkedFile): Finding[] {
   return findings;
 }
 
+function extractHclBlock(src: string, openBraceIdx: number): { block: string; endIdx: number } {
+  let depth = 0;
+  for (let i = openBraceIdx; i < src.length; i++) {
+    if (src[i] === '{') depth++;
+    else if (src[i] === '}') {
+      depth--;
+      if (depth === 0) return { block: src.slice(openBraceIdx, i + 1), endIdx: i + 1 };
+    }
+  }
+  return { block: src.slice(openBraceIdx), endIdx: src.length };
+}
+
 /**
  * Scans Terraform (.tf) files for multiline open ingress blocks and standalone ingress rules
- * (0.0.0.0/0 or ::/0), stripping comments and ignoring egress blocks and variable defaults.
+ * (0.0.0.0/0 or ::/0), stripping comments, supporting nested validation blocks and cross-file vars.
  */
-export function scanTerraformFile(file: WalkedFile): Finding[] {
+export function scanTerraformFile(
+  file: WalkedFile,
+  sharedVars?: { ipv4: Set<string>; ipv6: Set<string> },
+): Finding[] {
   if (!/\.tf$/i.test(file.relativePath)) return [];
   const findings: Finding[] = [];
 
@@ -142,14 +157,14 @@ export function scanTerraformFile(file: WalkedFile): Finding[] {
     .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\r\n]/g, ' '))
     .replace(/(^|\s)(?:#|\/\/).*$/gm, '$1');
 
-  // 1. Variable defaults (any variable name) for 0.0.0.0/0 or ::/0
-  const openIpv4Vars = new Set<string>();
-  const openIpv6Vars = new Set<string>();
-  const varRx = /\bvariable\s+"([^"]+)"\s*\{[^}]*\}/gi;
+  // 1. Variable defaults (any variable name, supporting nested validation {} blocks)
+  const openIpv4Vars = sharedVars?.ipv4 ?? new Set<string>();
+  const openIpv6Vars = sharedVars?.ipv6 ?? new Set<string>();
+  const varRx = /\bvariable\s+"([^"]+)"\s*\{/gi;
   let match: RegExpExecArray | null;
   while ((match = varRx.exec(stripped)) !== null) {
     const varName = match[1]!;
-    const block = match[0];
+    const { block } = extractHclBlock(stripped, match.index + match[0].length - 1);
     const startLine = stripped.slice(0, match.index).split(/\r?\n/).length;
     if (/\bdefault\s*=\s*(?:\[[\s\S]*?)?["']0\.0\.0\.0\/0["']/i.test(block)) {
       openIpv4Vars.add(varName);
@@ -239,9 +254,9 @@ export function scanTerraformFile(file: WalkedFile): Finding[] {
   }
 
   // 3. Standalone resource "aws_security_group_rule" / "aws_vpc_security_group_ingress_rule"
-  const standaloneRx = /\bresource\s+"(aws_security_group_rule|aws_vpc_security_group_ingress_rule)"\s+"[^"]+"\s*\{[\s\S]*?\n\}/g;
+  const standaloneRx = /\bresource\s+"(aws_security_group_rule|aws_vpc_security_group_ingress_rule)"\s+"[^"]+"\s*\{/g;
   while ((match = standaloneRx.exec(stripped)) !== null) {
-    const block = match[0];
+    const { block } = extractHclBlock(stripped, match.index + match[0].length - 1);
     const kind = match[1];
     if (kind === 'aws_security_group_rule' && !/\btype\s*=\s*["']ingress["']/i.test(block)) {
       continue;

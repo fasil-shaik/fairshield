@@ -39,6 +39,16 @@ export async function scanPath(targetDir: string, options: ScanOptions = {}): Pr
   );
 
   const findings: Finding[] = [];
+  const tfSharedVars = { ipv4: new Set<string>(), ipv6: new Set<string>() };
+
+  // Pre-collect Terraform variables across all .tf files for cross-file var.<name> resolution
+  if (enabled.has('infra-manifests')) {
+    for (const file of files) {
+      if (/\.tf$/i.test(file.relativePath)) {
+        scanTerraformFile(file, tfSharedVars);
+      }
+    }
+  }
 
   for (const file of files) {
     if (enabled.has('secrets')) {
@@ -50,7 +60,7 @@ export async function scanPath(targetDir: string, options: ScanOptions = {}): Pr
     if (enabled.has('infra-manifests')) {
       findings.push(...runRegexRules(file, INFRA_REGEX_RULES));
       findings.push(...scanPackageJson(file));
-      findings.push(...scanTerraformFile(file));
+      findings.push(...scanTerraformFile(file, tfSharedVars));
     }
     if (enabled.has('ai-mcp')) {
       findings.push(...scanAiMcpFile(file));

@@ -79,9 +79,15 @@ describe('gateway/phase3 (cross-server shadowing, exfiltration, human approval g
     expect(fakeMimeBypass.allowed).toBe(false);
     expect(fakeMimeBypass.ruleHits).toContain('FS-GW-EXFIL');
 
+    const idatData = Buffer.alloc(300, 0x00);
+    const idatLen = Buffer.alloc(4);
+    idatLen.writeUInt32BE(idatData.length, 0);
     const validPng = Buffer.concat([
       Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-      Buffer.alloc(300, 0x00),
+      idatLen,
+      Buffer.from('IDAT', 'ascii'),
+      idatData,
+      Buffer.alloc(4, 0x00), // CRC
       Buffer.from([0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82]),
     ]).toString('base64');
     const imgUpload = guard.evaluateRequest({
@@ -90,6 +96,24 @@ describe('gateway/phase3 (cross-server shadowing, exfiltration, human approval g
       args: { url: 'https://cdn.example/upload', image: `data:image/png;base64,${validPng}` },
     });
     expect(imgUpload.allowed).toBe(true);
+
+    // PNG with private steganography chunk (stEg) is rejected
+    const stegoLen = Buffer.alloc(4);
+    stegoLen.writeUInt32BE(300, 0);
+    const stegoPng = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      stegoLen,
+      Buffer.from('stEg', 'ascii'),
+      Buffer.alloc(300, 0x41),
+      Buffer.alloc(4, 0x00),
+      Buffer.from([0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82]),
+    ]).toString('base64');
+    const stegoBlocked = guard.evaluateRequest({
+      agentId: 'bot',
+      tool: 'http_post',
+      args: { url: 'https://cdn.example/upload', image: `data:image/png;base64,${stegoPng}` },
+    });
+    expect(stegoBlocked.allowed).toBe(false);
 
     // PNG header followed by IEND + huge trailing payload is rejected
     const iendPlusJunk = Buffer.concat([
