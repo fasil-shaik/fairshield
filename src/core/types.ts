@@ -117,6 +117,7 @@ export interface FairShieldConfig {
       readonly provider?: 'ollama' | 'openai';
       readonly endpoint?: string;
       readonly model?: string;
+      readonly allowedHosts?: readonly string[];
     };
     /** Per-upstream tool pinning: upstreamKey -> toolName -> sha256 of the tool definition. */
     readonly mcpToolPins: Readonly<Record<string, Readonly<Record<string, string>>>>;

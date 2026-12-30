@@ -8,6 +8,7 @@ import type {
   SemanticCheckConfig,
   ToolCallRequest,
 } from '../core/types.js';
+import { analyzeToolPoisoningWithAi } from '../scanner/ai-triage.js';
 import { sendWebhookAlert } from './alerts.js';
 import { verifyAuditLog } from './audit-log.js';
 import { authenticateBearerToken } from './auth.js';
@@ -490,6 +491,31 @@ export async function startGatewayServer(config: FairShieldConfig): Promise<Star
               });
               return;
             }
+            if (config.gateway.aiResponseCheck) {
+              const aiCfg = config.gateway.aiResponseCheck;
+              const aiOpts = {
+                ...(aiCfg.provider ? { provider: aiCfg.provider } : {}),
+                ...(aiCfg.endpoint ? { endpoint: aiCfg.endpoint } : {}),
+                ...(aiCfg.model ? { model: aiCfg.model } : {}),
+                ...(aiCfg.allowedHosts ? { allowedHosts: aiCfg.allowedHosts } : {}),
+                ...(process.env['FAIRSHIELD_AI_API_KEY'] ? { apiKey: process.env['FAIRSHIELD_AI_API_KEY'] } : {}),
+              };
+              for (const t of typedTools) {
+                if (!t.description) continue;
+                const adv = await analyzeToolPoisoningWithAi(t.name, t.description, aiOpts);
+                if (adv.suspicious) {
+                  sendJson(res, 403, {
+                    jsonrpc: '2.0',
+                    id: rpcId,
+                    error: {
+                      code: -32003,
+                      message: `AI detected tool poisoning on "${t.name}": ${adv.reason}`,
+                    },
+                  });
+                  return;
+                }
+              }
+            }
             if (pins && Object.keys(pins).length > 0) {
               const check = verifyMcpToolPins(typedTools, pins);
               if (!check.valid) {
@@ -525,6 +551,7 @@ export async function startGatewayServer(config: FairShieldConfig): Promise<Star
                 ...(aiRespCfg.provider ? { provider: aiRespCfg.provider } : {}),
                 ...(aiRespCfg.endpoint ? { endpoint: aiRespCfg.endpoint } : {}),
                 ...(aiRespCfg.model ? { model: aiRespCfg.model } : {}),
+                ...(aiRespCfg.allowedHosts ? { allowedHosts: aiRespCfg.allowedHosts } : {}),
                 ...(process.env['FAIRSHIELD_AI_API_KEY'] ? { apiKey: process.env['FAIRSHIELD_AI_API_KEY'] } : {}),
               },
             )

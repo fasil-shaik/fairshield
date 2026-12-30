@@ -164,7 +164,15 @@ export async function runCli(
     const updateBaselineFile = getFlag(rest, '--update-baseline');
     const rulesFile = getFlag(rest, '--rules');
     const config = loadConfig(targetDir);
-    const customAdapters = rulesFile ? [loadCustomRuleAdapter(rulesFile)] : [];
+    let customAdapters: ReturnType<typeof loadCustomRuleAdapter>[] = [];
+    if (rulesFile) {
+      try {
+        customAdapters = [loadCustomRuleAdapter(rulesFile)];
+      } catch (err) {
+        io.err(`Invalid --rules file "${rulesFile}": ${err instanceof Error ? err.message : String(err)}`);
+        return 2;
+      }
+    }
     let baseResult: ScanResult;
     let extraFindings: typeof baseResult.findings extends readonly (infer T)[] ? T[] : never;
     if (useStaged) {
@@ -175,10 +183,10 @@ export async function runCli(
           stagedOut = execFileSync(
             'git',
             ['diff', '--cached', '--name-only', '--diff-filter=ACMR'],
-            { cwd: resolve(targetDir), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+            { cwd: resolve(targetDir), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
           );
-        } catch (err) {
-          io.err(`--staged requires a git repository: ${err instanceof Error ? err.message : String(err)}`);
+        } catch {
+          io.err('--staged requires a git repository');
           return 1;
         }
         const stagedFiles = stagedOut
@@ -256,10 +264,15 @@ export async function runCli(
       const provider = getFlag(rest, '--ai-provider') === 'openai' ? 'openai' : 'ollama';
       const endpoint = getFlag(rest, '--ai-url');
       const model = getFlag(rest, '--ai-model');
+      const allowedHostsRaw = getFlag(rest, '--ai-allowed-hosts');
+      const allowedHosts = allowedHostsRaw
+        ? allowedHostsRaw.split(',').map((s) => s.trim()).filter(Boolean)
+        : undefined;
       const aiOpts = {
         provider,
         ...(endpoint ? { endpoint } : {}),
         ...(model ? { model } : {}),
+        ...(allowedHosts ? { allowedHosts } : {}),
         ...(process.env['FAIRSHIELD_AI_API_KEY'] ? { apiKey: process.env['FAIRSHIELD_AI_API_KEY'] } : {}),
       } as const;
       extraFindings = await triageFindingsWithAi(targetDir, extraFindings, aiOpts);
@@ -491,8 +504,11 @@ export async function runCli(
     }
     const config = loadConfig(dir);
     const guard = new FairShieldGuard(config);
+    const mcpPinUpstream = getFlag(rest, '--mcp-upstream') ?? 'default';
+    const stdioPins = config.gateway.mcpToolPins[mcpPinUpstream];
     startMcpStdioWrapper(guard, agentId, cmdArgs[0]!, cmdArgs.slice(1), {
       maxLineBytes: config.gateway.maxMcpLineBytes,
+      ...(stdioPins ? { mcpToolPins: stdioPins } : {}),
       ...(config.gateway.aiResponseCheck ? { aiResponseCheck: config.gateway.aiResponseCheck } : {}),
     });
     return 0;

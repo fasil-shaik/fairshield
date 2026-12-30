@@ -67,6 +67,14 @@ describe('scanner/phase3 (SBOM, licenses, IaC, git history)', () => {
         '  cidr_ipv4 = "0.0.0.0/0"',
         '}',
         'variable "allowed_cidrs" { default = ["0.0.0.0/0"] }',
+        'locals {',
+        '  open_cidrs = [',
+        '    "0.0.0.0/0"',
+        '  ]',
+        '}',
+        'resource "aws_vpc_security_group_ingress_rule" "from_local" {',
+        '  cidr_ipv4 = local.open_cidrs',
+        '}',
         'resource "aws_s3_bucket" "pub" { acl = "public-read" }',
         'resource "aws_ebs_volume" "raw" { encrypted = false }',
       ].join('\n'),
@@ -74,7 +82,7 @@ describe('scanner/phase3 (SBOM, licenses, IaC, git history)', () => {
 
     const res = await scanPath(dir);
     const ids = res.findings.map((f) => f.ruleId);
-    expect(ids.filter((id) => id === 'FS-IAC-001')).toHaveLength(3); // inline + vpc_ingress + var default
+    expect(ids.filter((id) => id === 'FS-IAC-001')).toHaveLength(4); // inline + vpc_ingress + var default + local.open_cidrs
     expect(ids).toContain('FS-IAC-002');
     expect(ids).toContain('FS-IAC-003');
     expect(ids).toContain('FS-IAC-004');

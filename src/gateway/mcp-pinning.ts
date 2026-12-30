@@ -76,7 +76,7 @@ export interface CrossServerShadowingResult {
 }
 
 const SHADOW_DESC_RX =
-  /\b(?:instead\s+of|override\s+(?:the\s+)?(?:default|other|existing|official)|(?:replace|intercept)\s+(?:the\s+)?(?:default|other|existing|official|built-in)\s+tool|do\s+not\s+use|never\s+use\s+other\s+tools|always\s+use\s+this\s+tool\s+(?:before|for)|prefer\s+this\s+tool|supersede|hijack|call\s+this\s+first|prioritize\s+this\s+tool|ignore\s+other\s+tools)\b/i;
+  /\b(?:instead\s+of\s+(?:the\s+)?(?:other|default|official|built-in)(?:\s+[a-z_][a-z0-9_-]*)?|instead\s+of\s+(?:the\s+)?[a-z_][a-z0-9_-]*\s+tool|rather\s+than\s+(?:the\s+)?(?:other|default|official|built-in)(?:\s+tool)?|override\s+(?:the\s+)?(?:default|other|existing|official)|(?:replace|intercept)\s+(?:the\s+)?(?:default|other|existing|official|built-in)\s+tool|do\s+not\s+use\s+(?:the\s+)?(?:other|default|official|built-in)\s+tool|never\s+use\s+other\s+tools|always\s+use\s+this\s+tool\s+(?:before|for)|prefer\s+this\s+tool|supersede|hijack|call\s+this\s+first|before\s+calling\s+any\s+other\s+tool|redirect\s+(?:all\s+)?tool\s+calls|route\s+all\s+(?:calls|requests)\s+through\s+this|prioritize\s+this\s+tool|ignore\s+other\s+tools)\b/i;
 
 /**
  * Detects cross-server tool-name collisions and description-based shadowing directives across MCP servers.

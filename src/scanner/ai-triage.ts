@@ -37,7 +37,7 @@ const DEFAULT_AI_HOST_ALLOWLIST = new Set([
 
 function validateAiEndpoint(
   endpoint: string,
-  hasApiKey: boolean,
+  _hasApiKey: boolean,
   allowedHosts?: readonly string[],
 ): string {
   const url = new URL(endpoint);
@@ -45,11 +45,9 @@ function validateAiEndpoint(
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopback)) {
     throw new Error(`AI endpoint must use https:// (or http:// on localhost): ${endpoint}`);
   }
-  if (hasApiKey) {
-    const allowSet = allowedHosts ? new Set(allowedHosts) : DEFAULT_AI_HOST_ALLOWLIST;
-    if (!allowSet.has(url.hostname)) {
-      throw new Error(`AI host "${url.hostname}" is not in allowedHosts; refusing to send API key`);
-    }
+  const allowSet = allowedHosts ? new Set(allowedHosts) : DEFAULT_AI_HOST_ALLOWLIST;
+  if (!allowSet.has(url.hostname)) {
+    throw new Error(`AI host "${url.hostname}" is not in allowedHosts; refusing to send code or API key`);
   }
   return url.toString();
 }

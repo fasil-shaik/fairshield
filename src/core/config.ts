@@ -132,7 +132,10 @@ export function validateConfig(cfg: FairShieldConfig): FairShieldConfig {
   }
   if (gateway['aiResponseCheck'] !== undefined) {
     if (!isRecord(gateway['aiResponseCheck'])) fail('gateway.aiResponseCheck must be an object');
-    checkKeys(gateway['aiResponseCheck'], ['provider', 'endpoint', 'model'], 'gateway.aiResponseCheck');
+    checkKeys(gateway['aiResponseCheck'], ['provider', 'endpoint', 'model', 'allowedHosts'], 'gateway.aiResponseCheck');
+    if (gateway['aiResponseCheck']['allowedHosts'] !== undefined) {
+      stringArray(gateway['aiResponseCheck']['allowedHosts'], 'gateway.aiResponseCheck.allowedHosts');
+    }
   }
   if (gateway['alertWebhookUrl'] !== undefined) {
     let wh: URL | undefined;

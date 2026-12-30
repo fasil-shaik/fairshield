@@ -198,6 +198,46 @@ export function scanTerraformFile(
     }
   }
 
+  // 1b. Locals blocks (multiline-aware): record local.<name> containing 0.0.0.0/0 or ::/0
+  const localsRx = /\blocals\s*\{/gi;
+  while ((match = localsRx.exec(stripped)) !== null) {
+    const { block } = extractHclBlock(stripped, match.index + match[0].length - 1);
+    const inner = block.slice(1, -1);
+    let currName = '';
+    let currBuf = '';
+    let bracketDepth = 0;
+    let braceDepth = 0;
+    const flushLocal = () => {
+      if (!currName) return;
+      if (/["']0\.0\.0\.0\/0["']/.test(currBuf)) openIpv4Vars.add(`local.${currName}`);
+      if (/["']::\/0["']/.test(currBuf)) openIpv6Vars.add(`local.${currName}`);
+      currName = '';
+      currBuf = '';
+    };
+    for (const line of inner.split(/\r?\n/)) {
+      if (bracketDepth === 0 && braceDepth === 0) {
+        const assign = /^\s*([A-Za-z0-9_-]+)\s*=\s*(.*)$/.exec(line);
+        if (assign) {
+          flushLocal();
+          currName = assign[1]!;
+          currBuf = assign[2]!;
+        } else if (currName) {
+          currBuf += '\n' + line;
+        }
+      } else if (currName) {
+        currBuf += '\n' + line;
+      }
+      for (const ch of line) {
+        if (ch === '[') bracketDepth++;
+        else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+        else if (ch === '{') braceDepth++;
+        else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1);
+      }
+      if (bracketDepth === 0 && braceDepth === 0) flushLocal();
+    }
+    flushLocal();
+  }
+
   const checkBlock = (block: string, startLine: number) => {
     const v4Ref = /\b(?:var|local)\.([A-Za-z0-9_-]+)/g;
     let usesOpenV4Var = false;
@@ -246,18 +286,6 @@ export function scanTerraformFile(
       });
     }
   };
-
-  // 1b. Locals blocks: record local.<name> containing 0.0.0.0/0 or ::/0
-  const localsRx = /\blocals\s*\{/gi;
-  while ((match = localsRx.exec(stripped)) !== null) {
-    const { block } = extractHclBlock(stripped, match.index + match[0].length - 1);
-    for (const line of block.split(/\r?\n/)) {
-      const assign = /^\s*([A-Za-z0-9_-]+)\s*=\s*(.+)$/.exec(line);
-      if (!assign) continue;
-      if (/["']0\.0\.0\.0\/0["']/.test(assign[2]!)) openIpv4Vars.add(`local.${assign[1]!}`);
-      if (/["']::\/0["']/.test(assign[2]!)) openIpv6Vars.add(`local.${assign[1]!}`);
-    }
-  }
 
   // 2. Inline ingress { ... } blocks
   const ingressRx = /\bingress\s*\{[\s\S]*?\}/g;

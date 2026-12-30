@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import type { Readable, Writable } from 'node:stream';
 import type { FairShieldGuard } from './guard.js';
-import { detectCrossServerShadowing, type McpToolDefinition } from './mcp-pinning.js';
+import { detectCrossServerShadowing, verifyMcpToolPins, type McpToolDefinition } from './mcp-pinning.js';
 
 export interface McpStdioStreams {
   readonly clientIn: Readable;
@@ -13,10 +13,12 @@ export interface McpStdioStreams {
 export interface McpStdioOptions {
   /** Hard cap on one JSON-RPC line, in bytes. Oversized lines are dropped with an error. */
   readonly maxLineBytes?: number;
+  readonly mcpToolPins?: Readonly<Record<string, string>>;
   readonly aiResponseCheck?: {
     readonly provider?: 'ollama' | 'openai';
     readonly endpoint?: string;
     readonly model?: string;
+    readonly allowedHosts?: readonly string[];
   };
 }
 
@@ -191,7 +193,8 @@ export function attachMcpStdioProxy(
         if (rpc['result'] !== undefined) {
           const tools = (rpc['result'] as { tools?: unknown } | null)?.tools;
           if (Array.isArray(tools)) {
-            const shadow = detectCrossServerShadowing([{ server: agentId, tools: tools as McpToolDefinition[] }]);
+            const typedTools = tools as McpToolDefinition[];
+            const shadow = detectCrossServerShadowing([{ server: agentId, tools: typedTools }]);
             if (!shadow.valid) {
               writeLine(streams.clientOut, {
                 jsonrpc: '2.0',
@@ -203,6 +206,20 @@ export function attachMcpStdioProxy(
               });
               return;
             }
+            if (options.mcpToolPins && Object.keys(options.mcpToolPins).length > 0) {
+              const pinCheck = verifyMcpToolPins(typedTools, options.mcpToolPins);
+              if (!pinCheck.valid) {
+                writeLine(streams.clientOut, {
+                  jsonrpc: '2.0',
+                  id: rpc['id'] ?? null,
+                  error: {
+                    code: -32003,
+                    message: `MCP stdio tools/list changed since pinning (changed: ${pinCheck.changed.join(', ') || 'none'}; added: ${pinCheck.added.join(', ') || 'none'}; removed: ${pinCheck.removed.join(', ') || 'none'})`,
+                  },
+                });
+                return;
+              }
+            }
           }
           const aiRespCfg = options.aiResponseCheck;
           const check = aiRespCfg
@@ -212,6 +229,7 @@ export function attachMcpStdioProxy(
                   ...(aiRespCfg.provider ? { provider: aiRespCfg.provider } : {}),
                   ...(aiRespCfg.endpoint ? { endpoint: aiRespCfg.endpoint } : {}),
                   ...(aiRespCfg.model ? { model: aiRespCfg.model } : {}),
+                  ...(aiRespCfg.allowedHosts ? { allowedHosts: aiRespCfg.allowedHosts } : {}),
                   ...(process.env['FAIRSHIELD_AI_API_KEY'] ? { apiKey: process.env['FAIRSHIELD_AI_API_KEY'] } : {}),
                 },
               )
