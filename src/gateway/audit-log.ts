@@ -148,7 +148,13 @@ export class HashChainedAuditLog {
         ...(this.key ? { mac: computeHeadMac(headWithoutMac, this.key) } : {}),
       };
       const headTmp = `${auditHeadPath(this.filePath)}.tmp`;
-      writeSync(openSync(headTmp, 'w'), JSON.stringify(head));
+      const headFd = openSync(headTmp, 'w');
+      try {
+        writeSync(headFd, JSON.stringify(head));
+        fsyncSync(headFd);
+      } finally {
+        closeSync(headFd);
+      }
       renameSync(headTmp, auditHeadPath(this.filePath));
       this.seq = full.seq;
       this.lastHash = hash;

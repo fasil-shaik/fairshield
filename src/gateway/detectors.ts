@@ -91,7 +91,8 @@ function collectPathValues(
       out.push({ key: parentKey || '(value)', val: value, pathKey: isPathKey(parentKey) });
       if (/^file:\/\//i.test(value)) {
         try {
-          out.push({ key: parentKey || '(value)', val: decodeURIComponent(new URL(value).pathname), pathKey: true });
+          const p = decodeURIComponent(new URL(value).pathname).replace(/^\/([a-z]:[\\/])/i, '$1');
+          out.push({ key: parentKey || '(value)', val: p, pathKey: true });
         } catch {
           out.push({ key: parentKey || '(value)', val: value.replace(/^file:\/\//i, ''), pathKey: true });
         }

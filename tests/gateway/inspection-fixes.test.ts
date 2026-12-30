@@ -3,6 +3,7 @@ import { createServer, type Server } from 'node:http';
 import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { createDefaultConfig } from '../../src/core/config.js';
 import type { FairShieldConfig } from '../../src/core/types.js';
 import { auditHeadPath, verifyAuditLog } from '../../src/gateway/audit-log.js';
@@ -225,7 +226,7 @@ describe('inspection fixes', () => {
         headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok-123' },
         body: JSON.stringify({
           jsonrpc: '2.0', id: 2, method: 'resources/read',
-          params: { uri: `file://${join(dir, 'notes.txt')}?key=${FAKE_AWS}` },
+          params: { uri: `${pathToFileURL(join(dir, 'notes.txt')).href}?key=${FAKE_AWS}` },
         }),
       });
       expect(read.status).toBe(200);
