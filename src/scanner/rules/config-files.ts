@@ -41,6 +41,18 @@ export const CONFIG_FILE_RULES: readonly RegexRuleSpec[] = [
     cwe: 'CWE-200',
     remediation: 'Set expose_php = Off in php.ini.',
   },
+  {
+    ruleId: 'FS-CFG-007',
+    pack: 'infra-manifests',
+    severity: 'medium',
+    title: 'php.ini session.upload_progress.enabled enabled',
+    message: 'session.upload_progress.enabled = On can be abused with LFI to achieve RCE via upload progress files.',
+    pattern: /^\s*session\.upload_progress\.enabled\s*=\s*(?:On|1|true)\b/i,
+    fileFilter: isPhpIni,
+    cwe: 'CWE-98',
+    owasp: 'A05:2021',
+    remediation: 'Set session.upload_progress.enabled = Off unless explicitly required.',
+  },
 
   // --- Cargo.toml ---
   {

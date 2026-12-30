@@ -1,5 +1,7 @@
+import type { Finding } from '../../core/types.js';
+import type { WalkedFile } from '../walker.js';
 import { isTestPath } from './code-injection.js';
-import type { RegexRuleSpec } from './types.js';
+import { runRegexRules, type RegexRuleSpec } from './types.js';
 
 const isPhp = (p: string): boolean => /\.php$/i.test(p) && !isTestPath(p);
 const isJava = (p: string): boolean => /\.java$/i.test(p) && !isTestPath(p);
@@ -17,7 +19,7 @@ export const POLYGLOT_RULES: readonly RegexRuleSpec[] = [
     severity: 'critical',
     title: 'PHP unsafe unserialize()',
     message: 'unserialize() on untrusted input leads to PHP object injection / RCE.',
-    pattern: /\bunserialize\s*\(\s*\$(?:_GET|_POST|_REQUEST|_COOKIE|[A-Za-z_]\w*)/,
+    pattern: /(?:\bunserialize\s*\(\s*\$(?:_GET|_POST|_REQUEST|_COOKIE|[A-Za-z_]\w*))/,
     fileFilter: isPhp,
     cwe: 'CWE-502',
     owasp: 'A08:2021',
@@ -29,7 +31,7 @@ export const POLYGLOT_RULES: readonly RegexRuleSpec[] = [
     severity: 'critical',
     title: 'PHP file inclusion (LFI/RFI) from user input',
     message: 'include/require with $_GET/$_POST/$_REQUEST enables arbitrary file inclusion.',
-    pattern: /\b(?:include|include_once|require|require_once)\b[^;\n]*\$_(?:GET|POST|REQUEST|COOKIE)\b/,
+    pattern: /\b(?:include|include_once|require|require_once)\b[^;\n]*\$[A-Za-z_]\w*/,
     fileFilter: isPhp,
     cwe: 'CWE-98',
     owasp: 'A03:2021',
@@ -89,7 +91,7 @@ export const POLYGLOT_RULES: readonly RegexRuleSpec[] = [
     severity: 'high',
     title: 'PHP reflected XSS via echo $_GET/$_POST',
     message: 'Echoing superglobals directly without htmlspecialchars() enables XSS.',
-    pattern: /\becho\b[^;\n]*\$_(?:GET|POST|REQUEST)\b/,
+    pattern: /\becho\b(?!.*\b(?:htmlspecialchars|htmlentities|intval)\s*\()[^;\n]*\$(?!_SERVER\b)[A-Za-z_]\w*/,
     fileFilter: isPhp,
     cwe: 'CWE-79',
     owasp: 'A03:2021',
@@ -139,7 +141,7 @@ export const POLYGLOT_RULES: readonly RegexRuleSpec[] = [
     severity: 'high',
     title: 'Java Runtime.exec() / ProcessBuilder command execution',
     message: 'Executing OS commands via Runtime.exec or ProcessBuilder risks command injection.',
-    pattern: /(?:\bRuntime\.getRuntime\(\)\.exec\s*\(|\bnew\s+ProcessBuilder\s*\()/,
+    pattern: /(?:\bRuntime\.getRuntime\(\)\.exec\s*\(|\bnew\s+ProcessBuilder\s*\(\s*(?!(?:"[^"]*"\s*(?:,\s*"[^"]*"\s*)*)\)))/,
     fileFilter: isJava,
     cwe: 'CWE-78',
     owasp: 'A03:2021',
@@ -177,7 +179,7 @@ export const POLYGLOT_RULES: readonly RegexRuleSpec[] = [
     severity: 'high',
     title: 'Shell recursive delete with variable (rm -rf $VAR)',
     message: 'Unquoted or empty variable in rm -rf can wipe unintended directories.',
-    pattern: /\brm\s+-[a-z]*r[a-z]*f[a-z]*\s+["']?\$(?!\{[A-Za-z_]\w*:\?)[A-Za-z_{]/i,
+    pattern: /\brm\s+-[a-z]*(?:r[a-z]*f|f[a-z]*r)[a-z]*\s+["']?\$(?!\{[A-Za-z_]\w*:\?)[A-Za-z_{]/i,
     fileFilter: isShell,
     cwe: 'CWE-78',
     owasp: 'A03:2021',
@@ -214,7 +216,7 @@ export const POLYGLOT_RULES: readonly RegexRuleSpec[] = [
     severity: 'critical',
     title: 'Ruby unsafe Marshal.load() / YAML.load()',
     message: 'Marshal.load or YAML.load on untrusted data enables arbitrary object deserialization / RCE.',
-    pattern: /\b(?:Marshal|YAML)\.load\s*\(/,
+    pattern: /\b(?:Marshal\.load|YAML\.(?:load|load_file))\s*\(/,
     fileFilter: isRuby,
     cwe: 'CWE-502',
     owasp: 'A08:2021',
@@ -238,7 +240,7 @@ export const POLYGLOT_RULES: readonly RegexRuleSpec[] = [
     severity: 'high',
     title: 'Ruby system() / backtick command execution',
     message: 'Dynamic system() or backtick execution risks OS command injection.',
-    pattern: /\bsystem\s*\(\s*(?:["'][^"']*#\{|[a-z_]\w*)/i,
+    pattern: /(?:\bsystem\s*\(\s*(?:["'][^"']*#\{|[a-z_]\w*)|`[^`]*#\{[^}]+\}[^`]*`)/i,
     fileFilter: isRuby,
     cwe: 'CWE-78',
     owasp: 'A03:2021',
@@ -252,7 +254,7 @@ export const POLYGLOT_RULES: readonly RegexRuleSpec[] = [
     severity: 'high',
     title: 'Go exec.Command invoking shell (-c)',
     message: 'exec.Command("sh"|"bash", "-c", ...) risks OS command injection.',
-    pattern: /\bexec\.Command\s*\(\s*["'](?:\/bin\/)?(?:ba)?sh["']\s*,\s*["']-c["']/,
+    pattern: /(?:\bexec\.Command\s*\(\s*["'](?:\/bin\/)?(?:ba)?sh["']\s*,\s*["']-c["']|\bexec\.Command\s*\(\s*(?!["'])[A-Za-z_]\w*)/,
     fileFilter: isGo,
     cwe: 'CWE-78',
     owasp: 'A03:2021',
@@ -365,4 +367,34 @@ export const POLYGLOT_RULES: readonly RegexRuleSpec[] = [
     cwe: 'CWE-134',
     remediation: 'Always pass a constant format literal: printf("%s", userStr).',
   },
+  {
+    ruleId: 'FS-CPP-003',
+    pack: 'code-injection',
+    severity: 'high',
+    title: 'C/C++ system() command execution',
+    message: 'system() with dynamic input risks OS command injection.',
+    pattern: /\bsystem\s*\(\s*(?!["'])[^)]+\)/,
+    fileFilter: isCpp,
+    cwe: 'CWE-78',
+    owasp: 'A03:2021',
+    remediation: 'Use execve/posix_spawn with an explicit argument array instead of system().',
+  },
 ];
+
+/**
+ * Runs polyglot rules while skipping comment-only lines, string-literal mentions,
+ * and hardened DocumentBuilderFactory files that configure disallow-doctype-decl.
+ */
+export function runPolyglotRules(file: WalkedFile): Finding[] {
+  const hasDisallowDoctype = file.content.includes('disallow-doctype-decl');
+  const raw = runRegexRules(file, POLYGLOT_RULES);
+  const lines = file.content.split(/\r?\n/);
+
+  return raw.filter((f) => {
+    if (f.ruleId === 'FS-JAVA-001' && hasDisallowDoctype) return false;
+    const lineText = lines[f.line - 1] ?? '';
+    if (/^\s*(?:\/\/|#(?!!)|\/\*|\*)/.test(lineText)) return false;
+    if (f.ruleId === 'FS-PHP-001' && /(?:=|echo|return|\()\s*["'][^"']*unserialize\s*\(/i.test(lineText)) return false;
+    return true;
+  });
+}

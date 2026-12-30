@@ -113,11 +113,12 @@ describe('scanner/universal-polyglot (PHP, Java, Shell, Ruby, Go, Rust, C/C++, r
   });
 
   it('detects runtime CVEs (PHP2Shell, EOL Node/Java) and risky php.ini / Cargo.toml / web.xml configs', async () => {
-    writeFileSync(join(dir, 'Dockerfile'), 'FROM php:8.2.34-fpm\nUSER app\n');
-    writeFileSync(join(dir, 'composer.json'), JSON.stringify({ require: { php: '^8.3.30' } }));
-    writeFileSync(join(dir, 'package.json'), JSON.stringify({ engines: { node: '18.0.0' } }));
+    writeFileSync(join(dir, 'Dockerfile'), 'FROM php:8.2.34-fpm\nFROM eclipse-temurin:11\nUSER app\n');
+    writeFileSync(join(dir, 'composer.json'), JSON.stringify({ require: { php: '^8.1' } }));
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ engines: { node: '>=18' } }));
+    writeFileSync(join(dir, 'requirements.txt'), 'python_version < "3.9"\n');
     writeFileSync(join(dir, 'pom.xml'), '<project><properties><java.version>11</java.version></properties></project>');
-    writeFileSync(join(dir, 'php.ini'), 'allow_url_include = On\ndisplay_errors = On\nexpose_php = On\n');
+    writeFileSync(join(dir, 'php.ini'), 'allow_url_include = On\ndisplay_errors = On\nexpose_php = On\nsession.upload_progress.enabled = On\n');
     writeFileSync(join(dir, 'Cargo.toml'), '[package]\nrust-version = "1.65"\n[dependencies]\nfoo = { git = "https://example.com/foo.git" }\n');
     writeFileSync(join(dir, 'web.xml'), '<web-app><cookie-config><http-only>false</http-only></cookie-config><param-value>*</param-value></web-app>');
 
@@ -125,7 +126,10 @@ describe('scanner/universal-polyglot (PHP, Java, Shell, Ruby, Go, Rust, C/C++, r
     const ids = new Set(res.findings.map((f) => f.ruleId));
 
     expect(ids.has('FS-CVE-PHP-001')).toBe(true);
+    expect(res.findings.some((f) => f.ruleId === 'FS-CVE-PHP-001' && f.file === 'Dockerfile' && f.severity === 'critical')).toBe(true);
+    expect(res.findings.some((f) => f.ruleId === 'FS-CVE-PHP-001' && f.file === 'composer.json' && f.severity === 'medium')).toBe(true);
     expect(ids.has('FS-CVE-NODE-001')).toBe(true);
+    expect(ids.has('FS-CVE-PY-001')).toBe(true);
     expect(ids.has('FS-CVE-JAVA-001')).toBe(true);
     expect(ids.has('FS-CVE-RUST-001')).toBe(true);
     expect(ids.has('FS-CFG-001')).toBe(true);
@@ -134,12 +138,19 @@ describe('scanner/universal-polyglot (PHP, Java, Shell, Ruby, Go, Rust, C/C++, r
     expect(ids.has('FS-CFG-004')).toBe(true);
     expect(ids.has('FS-CFG-005')).toBe(true);
     expect(ids.has('FS-CFG-006')).toBe(true);
+    expect(ids.has('FS-CFG-007')).toBe(true);
   });
 
   it('avoids false positives on patched PHP, safe Java/C/Go/Shell, and pinned Cargo', async () => {
     writeFileSync(join(dir, 'Dockerfile'), 'FROM php:8.3.36-fpm\nUSER app\n');
-    writeFileSync(join(dir, 'clean.php'), '<?php\nif ($a === $b) { echo htmlspecialchars($x); }\n');
-    writeFileSync(join(dir, 'Clean.java'), 'parser.parseExpression("1 + 1");\n');
+    writeFileSync(
+      join(dir, 'clean.php'),
+      '<?php\n// unserialize($_GET["x"]);\n$s = "unserialize($_GET[\'x\'])";\nif ($a === $b) { echo htmlspecialchars($_GET["x"]); }\n',
+    );
+    writeFileSync(
+      join(dir, 'Clean.java'),
+      'DocumentBuilderFactory dbf = DocumentBuilderFactory.newInstance();\ndbf.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);\nnew ProcessBuilder("ls", "-la");\nparser.parseExpression("1 + 1");\n',
+    );
     writeFileSync(join(dir, 'clean.c'), 'printf("%s", userInput);\n');
     writeFileSync(join(dir, 'clean.sh'), 'if [[ "$FOO" == "bar" ]]; then rm -rf "${DIR:?}"; fi\n');
     writeFileSync(join(dir, 'Cargo.toml'), '[dependencies]\nfoo = { git = "https://example.com/foo.git", tag = "v1.0.0" }\n');

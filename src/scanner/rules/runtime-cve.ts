@@ -1,10 +1,22 @@
-import type { Finding } from '../../core/types.js';
+import type { Finding, Severity } from '../../core/types.js';
 import type { WalkedFile } from '../walker.js';
 
-function parseSemver(raw: string): [number, number, number] | null {
-  const m = /(\d+)\.(\d+)(?:\.(\d+))?/.exec(raw);
-  if (!m) return null;
-  return [Number(m[1]), Number(m[2]), m[3] ? Number(m[3]) : 0];
+function parseSemver(raw: string): { parts: [number, number, number]; isExact: boolean } | null {
+  const cleaned = raw.trim();
+  const isRange = /^[~^><=*]/.test(cleaned);
+  const full = /(\d+)\.(\d+)\.(\d+)/.exec(cleaned);
+  if (full) {
+    return { parts: [Number(full[1]), Number(full[2]), Number(full[3])], isExact: !isRange };
+  }
+  const twoPart = /(\d+)\.(\d+)/.exec(cleaned);
+  if (twoPart) {
+    return { parts: [Number(twoPart[1]), Number(twoPart[2]), 0], isExact: false };
+  }
+  const onePart = /(\d+)/.exec(cleaned);
+  if (onePart) {
+    return { parts: [Number(onePart[1]), 0, 0], isExact: false };
+  }
+  return null;
 }
 
 function ltSemver(a: [number, number, number], b: [number, number, number]): boolean {
@@ -13,9 +25,11 @@ function ltSemver(a: [number, number, number], b: [number, number, number]): boo
   return a[2] < b[2];
 }
 
-function checkPhpVersion(verStr: string, file: string, line: number): Finding | null {
-  const v = parseSemver(verStr);
-  if (!v) return null;
+function checkPhpVersion(verStr: string, file: string, line: number, forceFloating = false): Finding | null {
+  const parsed = parseSemver(verStr);
+  if (!parsed) return null;
+  const v = parsed.parts;
+  const exact = parsed.isExact && !forceFloating;
   const [maj, min] = v;
   let minSafe: [number, number, number] | null = null;
   if (maj < 8 || (maj === 8 && min < 2)) minSafe = [8, 2, 35];
@@ -25,17 +39,22 @@ function checkPhpVersion(verStr: string, file: string, line: number): Finding | 
   else if (maj === 8 && min === 5) minSafe = [8, 5, 12];
 
   if (minSafe && ltSemver(v, minSafe)) {
+    const severity: Severity = exact ? 'critical' : 'medium';
     return {
       ruleId: 'FS-CVE-PHP-001',
       pack: 'infra-manifests',
-      severity: 'critical',
-      title: `Vulnerable PHP runtime ${v.join('.')} (PHP2Shell CVE-2026-109618 / CVE-2026-109619)`,
-      message: `PHP ${v.join('.')} is below the patched ${minSafe.join('.')} release.`,
+      severity,
+      title: exact
+        ? `Vulnerable PHP runtime ${v.join('.')} (PHP2Shell CVE-2026-109618 / CVE-2026-109619)`
+        : `Floating/range PHP constraint "${verStr}" may resolve below ${minSafe.join('.')}`,
+      message: exact
+        ? `PHP ${v.join('.')} is below the patched ${minSafe.join('.')} release.`
+        : `PHP constraint "${verStr}" is not pinned to a patched ${minSafe.join('.')}+ release.`,
       file,
       line,
       cwe: 'CWE-78',
       owasp: 'A06:2021',
-      remediation: `Upgrade PHP to >= ${minSafe.join('.')} (8.2.35+, 8.3.36+, 8.4.27+, or 8.5.12+).`,
+      remediation: `Pin PHP to >= ${minSafe.join('.')} (8.2.35+, 8.3.36+, 8.4.27+, or 8.5.12+).`,
     };
   }
   return null;
@@ -54,7 +73,8 @@ export function scanRuntimeCves(file: WalkedFile): Finding[] {
       const line = lines[i] ?? '';
       const phpM = /^\s*FROM\s+(?:[\w./-]+\/)?php:(\d+\.\d+(?:\.\d+)?)/i.exec(line);
       if (phpM?.[1]) {
-        const f = checkPhpVersion(phpM[1], p, i + 1);
+        const isFloating = !/^\d+\.\d+\.\d+$/.test(phpM[1]);
+        const f = checkPhpVersion(phpM[1], p, i + 1, isFloating);
         if (f) findings.push(f);
       }
       const nodeM = /^\s*FROM\s+(?:[\w./-]+\/)?node:(\d+)(?:\.\d+)?/i.exec(line);
@@ -69,6 +89,20 @@ export function scanRuntimeCves(file: WalkedFile): Finding[] {
           line: i + 1,
           cwe: 'CWE-1104',
           remediation: 'Upgrade base image to Node.js 22 or 24 LTS.',
+        });
+      }
+      const javaM = /^\s*FROM\s+(?:[\w./-]+\/)?(?:eclipse-temurin|openjdk|amazoncorretto):(\d+)/i.exec(line);
+      if (javaM?.[1] && Number(javaM[1]) < 17) {
+        findings.push({
+          ruleId: 'FS-CVE-JAVA-001',
+          pack: 'infra-manifests',
+          severity: 'medium',
+          title: `Legacy Java base image (${javaM[1]}) in Dockerfile`,
+          message: `Java ${javaM[1]} is legacy/EOL without commercial LTS.`,
+          file: p,
+          line: i + 1,
+          cwe: 'CWE-1104',
+          remediation: 'Upgrade base image to eclipse-temurin:17 or 21.',
         });
       }
     }
@@ -92,14 +126,14 @@ export function scanRuntimeCves(file: WalkedFile): Finding[] {
       const pkg = JSON.parse(file.content) as { engines?: { node?: string } };
       const nodeReq = pkg.engines?.node;
       if (typeof nodeReq === 'string') {
-        const v = parseSemver(nodeReq);
-        if (v && v[0] < 20) {
+        const parsed = parseSemver(nodeReq);
+        if (parsed && parsed.parts[0] < 20) {
           findings.push({
             ruleId: 'FS-CVE-NODE-001',
             pack: 'infra-manifests',
-            severity: 'high',
+            severity: parsed.isExact ? 'high' : 'medium',
             title: `End-of-life Node.js engine constraint (${nodeReq})`,
-            message: `package.json engines.node "${nodeReq}" targets an EOL Node.js version.`,
+            message: `package.json engines.node "${nodeReq}" allows an EOL Node.js version.`,
             file: p,
             line: 1,
             cwe: 'CWE-1104',
@@ -109,6 +143,35 @@ export function scanRuntimeCves(file: WalkedFile): Finding[] {
       }
     } catch {
       // ignore
+    }
+  }
+
+  if (/(?:^|\/)requirements\.txt$/i.test(p)) {
+    const lines = file.content.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const pyM = /(?:python_version\s*(<|<=|==)\s*["']?(\d+\.\d+)|#\s*python\s+(\d+\.\d+(?:\.\d+)?))/i.exec(lines[i] ?? '');
+      const op = pyM?.[1];
+      const ver = pyM?.[2] ?? pyM?.[3];
+      if (ver) {
+        const parsed = parseSemver(ver);
+        const isEol =
+          parsed &&
+          (parsed.parts[0] < 3 ||
+            (parsed.parts[0] === 3 && (op === '<' ? parsed.parts[1] <= 9 : parsed.parts[1] < 9)));
+        if (isEol) {
+          findings.push({
+            ruleId: 'FS-CVE-PY-001',
+            pack: 'infra-manifests',
+            severity: 'medium',
+            title: `End-of-life Python version (${ver}) in requirements.txt`,
+            message: `Python ${ver} is EOL and no longer receives security fixes.`,
+            file: p,
+            line: i + 1,
+            cwe: 'CWE-1104',
+            remediation: 'Upgrade to Python 3.11+ or 3.12+.',
+          });
+        }
+      }
     }
   }
 
@@ -133,20 +196,23 @@ export function scanRuntimeCves(file: WalkedFile): Finding[] {
   }
 
   if (/(?:^|\/)Cargo\.toml$/i.test(p)) {
-    const m = /^\s*rust-version\s*=\s*["'](\d+\.\d+(?:\.\d+)?)["']/m.exec(file.content);
-    if (m?.[1]) {
-      const v = parseSemver(m[1]);
-      if (v && ltSemver(v, [1, 70, 0])) {
-        findings.push({
-          ruleId: 'FS-CVE-RUST-001',
-          pack: 'infra-manifests',
-          severity: 'low',
-          title: `Outdated rust-version (${m[1]}) in Cargo.toml`,
-          message: `MSRV ${m[1]} misses newer compiler security hardening.`,
-          file: p,
-          line: 1,
-          remediation: 'Consider updating rust-version to a recent stable Rust release.',
-        });
+    const lines = file.content.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const m = /^\s*rust-version\s*=\s*["'](\d+\.\d+(?:\.\d+)?)["']/.exec(lines[i] ?? '');
+      if (m?.[1]) {
+        const parsed = parseSemver(m[1]);
+        if (parsed && ltSemver(parsed.parts, [1, 70, 0])) {
+          findings.push({
+            ruleId: 'FS-CVE-RUST-001',
+            pack: 'infra-manifests',
+            severity: 'low',
+            title: `Outdated rust-version (${m[1]}) in Cargo.toml`,
+            message: `MSRV ${m[1]} misses newer compiler security hardening.`,
+            file: p,
+            line: i + 1,
+            remediation: 'Consider updating rust-version to a recent stable Rust release.',
+          });
+        }
       }
     }
   }

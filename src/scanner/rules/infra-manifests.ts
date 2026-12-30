@@ -31,7 +31,7 @@ export const INFRA_REGEX_RULES: readonly RegexRuleSpec[] = [
     severity: 'critical',
     title: 'Remote script piped directly into shell',
     message: 'Piping curl/wget output into sh/bash executes unverified remote code.',
-    pattern: /\b(?:curl|wget)\b[^|\n]*\|\s*(?:ba)?sh\b/i,
+    pattern: /\b(?:curl|wget)\b[^|\n]*\|\s*(?:sudo\s+)?(?:ba)?sh\b/i,
     fileFilter: (p) => isExecutableInfraFile(p) && !isTestPath(p),
     cwe: 'CWE-829',
     owasp: 'A08:2021',

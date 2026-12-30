@@ -524,7 +524,7 @@ export async function startGatewayServer(config: FairShieldConfig): Promise<Star
                   void sendWebhookAlert(config.gateway.alertWebhookUrl, {
                     source: 'gateway',
                     title: `RUG PULL ALERT — MCP "${upstreamKey}" tools changed`,
-                    summary: `changed: ${check.changed.join(', ') || 'none'}; added: ${check.added.join(', ') || 'none'}`,
+                    summary: `changed: ${check.changed.join(', ') || 'none'}; added: ${check.added.join(', ') || 'none'}; removed: ${check.removed.join(', ') || 'none'}`,
                   });
                 }
                 sendJson(res, 403, {
@@ -534,7 +534,7 @@ export async function startGatewayServer(config: FairShieldConfig): Promise<Star
                     code: -32003,
                     message: `MCP tool definitions changed since they were pinned (changed: ${
                       check.changed.join(', ') || 'none'
-                    }; added: ${check.added.join(', ') || 'none'})`,
+                    }; added: ${check.added.join(', ') || 'none'}; removed: ${check.removed.join(', ') || 'none'})`,
                   },
                 });
                 return;

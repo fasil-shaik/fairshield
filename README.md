@@ -72,6 +72,16 @@ An unpacked Manifest V3 extension lives in [`extension/`](extension/) with two m
 
 Load it in Chrome via `chrome://extensions` → **Enable Developer mode** → **Load unpacked** → select the `extension/` folder.
 
+## Sample Vulnerable App (Verification Fixture)
+
+An intentionally vulnerable 9-language sample app (PHP, Java, Shell, Ruby, Go, Rust, C, JS, Python + `Dockerfile`, `php.ini`, `mcp_config.json`, plus 4 safe control files) lives in [`examples/vulnerable-app/`](examples/vulnerable-app/) (**do not deploy**; excluded from repo self-scans by default):
+
+```bash
+node dist/cli/index.js scan examples/vulnerable-app --format console
+```
+
+Compare your output against [`examples/vulnerable-app/EXPECTED.md`](examples/vulnerable-app/EXPECTED.md) (`53` caught, `0` missed, `0` false positives on `safe/`).
+
 ## Scope & Limitations
 
 FairShield is an offline, deterministic, zero-dependency baseline:
