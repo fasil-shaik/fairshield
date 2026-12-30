@@ -1,26 +1,31 @@
 # Handoff
 
 FairShield, reviewed and hardened. This file says what was wrong, what changed,
-how each change was proved, what I left alone, and what still needs your call.
+how each change was proved, what I left alone, and the decisions taken.
 
 - Repo: https://github.com/fasil-shaik/fairshield
-- Branch: `main` (local commits, not pushed yet, see "Needs your decision")
-- Author on every commit: Fasil Shaik <fasi.knl@gmail.com>, with a
-  `Co-authored-by: Instinct (AI) <noreply@instinct.com>` trailer
+- Pushed to `main`. Remote head at the time of writing: `d5f2ce6`
+  (https://github.com/fasil-shaik/fairshield/commit/d5f2ce6)
+- Author on every commit: Fasil Shaik <fasi.knl@gmail.com>, with two trailers:
+  `Co-authored-by: Instinct (AI) <noreply@instinct.com>` and
+  `Co-authored-by: Muse (munna) <noreply@meta.com>`. Muse's own merged commit
+  keeps the authorship it already had.
 
 ## Run it
 
 ```bash
 npm ci
 npm run typecheck
-npm test          # 59 tests, 13 files
+npm test          # 70 tests, 14 files
 npm run build
 node dist/cli/index.js scan . --format console   # self-scan: exit 0
 ```
 
-Every commit in this branch typechecks and passes the full suite on its own. I
-verified that by checking out each commit in a clean worktree and running
-`npx tsc --noEmit && npx vitest run` there.
+Every commit typechecks and passes the full suite on its own. I verified the
+nine original commits by checking each one out in a clean worktree and running
+`npx tsc --noEmit && npx vitest run` there. The merge commit and everything after
+it were verified in place before each push: typecheck, full suite, build, and a
+self-scan that must exit 0 with no critical or high findings.
 
 ## How the fixes were proved
 
@@ -39,7 +44,7 @@ gateway), so it measures behaviour, not implementation.
 | SSRF: URL embedded mid-sentence | allow | deny |
 | SSRF false positive: `https://fcbank.example.com` | deny | allow |
 | SSRF false positive: `https://fdic.gov` | deny | allow |
-| Audit log after deleting the last two lines | valid | invalid ("anchor says 4 entries, log has 2") |
+| Audit log after deleting the last two lines | valid | invalid ("tail truncated or extended vs head record") |
 | Audit log when the file is missing | valid | invalid ("Audit log file is missing") |
 | 30 unauthenticated requests | 30 log entries | 20 entries, 10 dropped and counted |
 | Quota with `maxRequests: 2` after 5 denied calls | quota exhausted | both allowed calls still succeed |
@@ -58,26 +63,29 @@ gateway), so it measures behaviour, not implementation.
 
 ### Gateway detectors (`src/gateway/detectors.ts`)
 
-- **Path traversal only looked at seven top-level keys.** It now walks the whole
-  argument tree, at any depth, and checks every string. Content-shaped keys
-  (`content`, `body`, `text`, `code`, `sql`, ...) are exempt, because a `..`
-  inside a file's contents is not a traversal; their sibling path key is still
-  checked. Absolute paths are still checked against `allowedRoots`, for
-  path-named keys.
+- **Path traversal only looked at seven top-level keys**, so a nested
+  `{options:{path}}` walked through and a key named `src` was never checked.
+  Path-named values are now collected at any depth, `src` and friends are on the
+  list, and each candidate is decoded repeatedly, checked for a null byte, a
+  traversal segment or a UNC path, and resolved through `realpath` so a symlink
+  cannot escape `allowedRoots` either.
 - **SSRF never resolved DNS and only looked at strings that started with a
-  scheme.** URLs are now extracted from anywhere in a value, and every hostname
-  is resolved, with each resolved address checked against loopback, private,
-  link-local, CGNAT, metadata, multicast and reserved ranges. This is
-  `detectSSRF` (async) and `evaluateRequestAsync` on the guard. The HTTP gateway
-  and `check-call` use the async path.
+  scheme.** URLs are now extracted from anywhere in a value, IP forms are parsed
+  properly, and every hostname is resolved, with each resolved address checked
+  against loopback, private, link-local, CGNAT, metadata, multicast and reserved
+  ranges. The DNS-aware path is `detectSSRFAsync`, used by
+  `guard.evaluateRequestAsync`, the HTTP gateway and `check-call`. The
+  synchronous `detectSSRF` still exists for in-process callers and cannot
+  resolve DNS.
 - **The IPv6 test was a hostname prefix match**, so `fcbank.example.com` and
-  `fdic.gov` were blocked as private hosts. Private-address checks now run only
-  on real IP literals (`net.isIP`), by address family, including IPv4-mapped,
-  NAT64, ULA and link-local.
-- **Dangerous-command detection was five raw regexes.** Candidates are now
-  lowercased, quote-stripped, escape-decoded, percent-decoded and
-  base64-decoded (recursively) before matching a wider pattern list. The README
-  now says plainly that this is a heuristic, not a sandbox.
+  `fdic.gov` were blocked as private hosts. The `fc`/`fd` prefixes are now only
+  treated as private when the value is actually an IPv6 address, and the check
+  covers IPv4-mapped, NAT64, ULA and link-local ranges.
+- **Dangerous-command detection was five raw regexes**, and a base64-wrapped
+  `rm -rf /` or `r''m -rf /` passed. The pattern list is wider, and each value is
+  lowercased, quote-stripped, escape-decoded, percent-decoded and base64-decoded
+  (recursively) before it is matched. The README says plainly that this is a
+  heuristic, not a sandbox.
 - **Redaction covered AWS, GitHub tokens and PEM only.** It now covers JWTs,
   Stripe, Slack and Google keys, bearer tokens and `password=`/`api_key=` forms,
   and prompt-injection detection covers instruction-override, system-marker and
@@ -86,11 +94,13 @@ gateway), so it measures behaviour, not implementation.
 ### Audit log (`src/gateway/audit-log.ts`)
 
 Verification used to return `valid: true` for a missing file, and for a log
-whose last lines had been deleted. It now requires a head anchor next to the log
-(`audit.jsonl.head.json`) recording the log id, the entry count and the tail
-hash, and it checks sequence continuity and the log id in every line. Deleting
-the tail, deleting the file, or deleting the anchor all fail. Setting
-`FAIRSHIELD_AUDIT_KEY` switches the chain and the anchor to HMAC-SHA-256.
+whose last lines had been deleted. A head anchor next to the log
+(`audit.jsonl.head.json`) now records the sequence number, the entry count and
+the tail hash, every line is checked for sequence continuity and for the previous
+hash, and the log is compared against the anchor at the end. Deleting the tail
+fails, and a missing log now fails too instead of passing as empty. Setting
+`FAIRSHIELD_AUDIT_KEY` switches the chain and the anchor to HMAC-SHA-256, so
+entries cannot be forged without the key.
 
 SECURITY.md states the guarantee exactly: an attacker who can rewrite the log
 and the anchor together can still produce a shorter, internally consistent log.
@@ -122,19 +132,21 @@ Ship the log off-box if that matters.
 
 Denied calls were charged against the quota. The limiter now has `peek()` and
 `consume()`: the guard peeks first, runs the exploit checks, and only charges a
-call that will actually run. The limiter is still in memory and per process, and
-the README says so rather than implying otherwise.
+call that will actually run. Muse's limiter keeps its state across restarts; it
+is still per process, not shared, and README and SECURITY.md say so.
 
 ### Scanner (`src/scanner/*`)
 
 - The self-scan failed with five critical false positives from its own docs and
   fixtures. `FS-INF-002` now only applies to files where that line is executed
-  (Dockerfiles, shell scripts, CI/IaC YAML, Makefiles), and the default ignore
-  list covers test and fixture directories. A test runs the CLI over this repo
-  and requires zero critical or high findings.
+  (Dockerfiles, shell scripts, CI/IaC YAML, Makefiles), and the code-injection
+  and dangerous-command rules skip test and fixture paths while the secrets
+  rules still apply there. A test runs the CLI over this repo and requires zero
+  critical or high findings.
 - `.gitignore` globs like `dist/**` and `**/*.min.js` were ignored, and a user
   config replaced the defaults, so `.git` got scanned. The walker compiles real
-  globs and merges user patterns with the defaults. `!tests` re-enables a default.
+  globs and merges user patterns with the defaults, and a `!pattern` removes a
+  default (for example `!coverage`).
 - OSV severity called any advisory with a severity array `high` and never
   `critical`. CVSS v3.0/v3.1 base scores are now computed from the vector and
   mapped properly; explicit `database_specific`/`ecosystem_specific` labels are
@@ -154,10 +166,11 @@ repo instead of a 404.
 ### Repo and docs
 
 - `LICENSE` added: MIT, Fasil Shaik, 2026, matching package.json.
-- `SECURITY.md`: GitHub private security advisories as the reporting route, plus
-  what the audit log does and does not prove, and a corrected "offline" claim
-  (`--osv`, `--ai`, `--semgrep-remote-registry`, `semanticCheck` and the `/mcp`
-  proxy all make outbound calls).
+- `SECURITY.md`: GitHub private security advisories as the only reporting route
+  and no email address, plus what the audit log does and does not prove, the
+  test-path split, the per-process rate-limit limitation, and a corrected
+  "offline" claim (`--osv`, `--ai`, `--semgrep-remote-registry`, `semanticCheck`
+  and the `/mcp` proxy all make outbound calls).
 - `docs/superpowers/` removed. The plan was a task tracker for finished work (22
   unticked boxes) and the spec was stamped draft pending approval. The useful
   design content is now `docs/DESIGN.md`, with the encoding fixed (the original
@@ -182,17 +195,19 @@ repo instead of a 404.
   callers, but it cannot resolve DNS, so it only sees IP literals and local
   hostnames. That is documented in its doc comment and in the README; the
   gateway and `check-call` use `evaluateRequestAsync()`.
-- **The path-traversal content-key exemption.** Checking every string, including
-  file contents, would deny legitimate writes whose contents mention `..`. The
-  exemption is documented.
+- **How path traversal is scoped.** It checks values under path-named keys
+  (`path`, `file`, `src`, `target`, ...) at any depth, not every string in the
+  argument tree: scanning file contents for `..` would deny legitimate writes
+  whose contents mention a relative import. Muse's `realpath` check on top of
+  that is kept.
 - **`docs/DESIGN.md` wording.** I kept the original design content rather than
   rewriting it, so the history of the decisions stays readable.
 - **Nothing outside this repo.**
 
 ## Decisions taken
 
-All four open questions were decided on 2026-12-30. Recorded here so they do not
-reappear as "still open" later.
+The four open questions from the review, plus push access, were settled on
+2026-12-30. Recorded here so they do not reappear as open later.
 
 1. **Push access.** A fine-grained token `fairshield-agent-push` was created on
    your account, scoped to `fasil-shaik/fairshield` only, Contents read and
