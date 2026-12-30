@@ -47,6 +47,34 @@ describe('cli', () => {
     expect(verdict.decision).toBe('deny');
   });
 
+  it('rejects an unknown --format with a clear error instead of crashing', async () => {
+    writeFileSync(join(dir, 'vuln.js'), 'eval(userInput);\n');
+    const out: string[] = [];
+    const code = await runCli(['scan', dir, '--format', 'yaml'], { log: (s) => out.push(s), err: (s) => out.push(s) });
+    expect(code).toBe(2);
+    const text = out.join('\n');
+    expect(text).toContain('Unknown --format "yaml"');
+    expect(text).toContain('console, json, sarif, html');
+  });
+
+  it('rejects an unknown report format too', async () => {
+    writeFileSync(join(dir, 'out.json'), JSON.stringify({ findings: [], summary: {} }));
+    const out: string[] = [];
+    const code = await runCli(['report', '--input', join(dir, 'out.json'), '--format', 'pdf'], {
+      log: (s) => out.push(s),
+      err: (s) => out.push(s),
+    });
+    expect(code).toBe(2);
+    expect(out.join('\n')).toContain('Unknown --format "pdf"');
+  });
+
+  it('prints its version', async () => {
+    const out: string[] = [];
+    const code = await runCli(['--version'], { log: (s) => out.push(s), err: (s) => out.push(s) });
+    expect(code).toBe(0);
+    expect(out.join('\n').trim()).toMatch(/^\d+\.\d+\.\d+/);
+  });
+
   it('renders HTML report from SARIF input and writes --output', async () => {
     writeFileSync(join(dir, 'vuln.js'), 'eval(userInput);\n');
     const sarifOut = join(dir, 'out.sarif');

@@ -31,6 +31,10 @@ const sampleResult: ScanResult = {
 };
 
 describe('reporters', () => {
+  it('throws a clear error for an unknown format instead of returning undefined', () => {
+    expect(() => formatReport(sampleResult, 'yaml' as never)).toThrow(/Unknown report format "yaml"/);
+  });
+
   it('formats valid SARIF 2.1.0 output', () => {
     const out = formatReport(sampleResult, 'sarif');
     const parsed = JSON.parse(out);

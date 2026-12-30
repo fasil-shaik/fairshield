@@ -120,7 +120,7 @@ export function formatSarif(result: ScanResult): string {
           driver: {
             name: 'FairShield',
             version: '0.1.0',
-            informationUri: 'https://github.com/fairshield/fairshield',
+            informationUri: 'https://github.com/fasil-shaik/fairshield',
             rules: Array.from(rulesMap.values()),
           },
         },
