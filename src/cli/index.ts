@@ -163,14 +163,21 @@ export async function runCli(
     const updateBaselineFile = getFlag(rest, '--update-baseline');
     const config = loadConfig(targetDir);
     let baseResult: ScanResult;
+    let extraFindings: typeof baseResult.findings extends readonly (infer T)[] ? T[] : never;
     if (useStaged) {
       const stagedDir = mkdtempSync(join(tmpdir(), 'fairshield-staged-'));
       try {
-        const stagedOut = execFileSync(
-          'git',
-          ['diff', '--cached', '--name-only', '--diff-filter=ACMR'],
-          { cwd: resolve(targetDir), encoding: 'utf8' },
-        );
+        let stagedOut = '';
+        try {
+          stagedOut = execFileSync(
+            'git',
+            ['diff', '--cached', '--name-only', '--diff-filter=ACMR'],
+            { cwd: resolve(targetDir), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+          );
+        } catch (err) {
+          io.err(`--staged requires a git repository: ${err instanceof Error ? err.message : String(err)}`);
+          return 1;
+        }
         const stagedFiles = stagedOut
           .split(/\r?\n/)
           .map((s) => s.trim().replace(/\\/g, '/'))
@@ -186,40 +193,51 @@ export async function runCli(
         }
         baseResult = await scanPath(stagedDir, { config });
         baseResult = { ...baseResult, rootDir: resolve(targetDir) };
-      } catch {
-        baseResult = await scanPath(targetDir, { config });
+        extraFindings = [...baseResult.findings];
+
+        if (adaptersFlag) {
+          const names = adaptersFlag
+            .split(',')
+            .map((s) => s.trim())
+            .filter((s): s is ExternalAdapterName => s === 'semgrep' || s === 'trivy' || s === 'gitleaks');
+          const ext = await runExternalAdapters(stagedDir, names, undefined, { allowRemoteRegistry: allowSemgrepRegistry });
+          for (const w of ext.warnings) io.err(w);
+          extraFindings.push(...ext.findings);
+        }
+        if (useOsv) extraFindings.push(...(await queryOsvDependencies(stagedDir)));
+        if (useLicenses) extraFindings.push(...scanLicenses(stagedDir));
+        extraFindings = filterInlineSuppressions(stagedDir, extraFindings);
       } finally {
         rmSync(stagedDir, { recursive: true, force: true });
       }
     } else {
       baseResult = await scanPath(targetDir, { config });
-    }
-    let extraFindings = [...baseResult.findings];
+      extraFindings = [...baseResult.findings];
 
-    if (adaptersFlag) {
-      const names = adaptersFlag
-        .split(',')
-        .map((s) => s.trim())
-        .filter((s): s is ExternalAdapterName => s === 'semgrep' || s === 'trivy' || s === 'gitleaks');
-      const ext = await runExternalAdapters(targetDir, names, undefined, { allowRemoteRegistry: allowSemgrepRegistry });
-      for (const w of ext.warnings) io.err(w);
-      extraFindings.push(...ext.findings);
-    }
+      if (adaptersFlag) {
+        const names = adaptersFlag
+          .split(',')
+          .map((s) => s.trim())
+          .filter((s): s is ExternalAdapterName => s === 'semgrep' || s === 'trivy' || s === 'gitleaks');
+        const ext = await runExternalAdapters(targetDir, names, undefined, { allowRemoteRegistry: allowSemgrepRegistry });
+        for (const w of ext.warnings) io.err(w);
+        extraFindings.push(...ext.findings);
+      }
 
-    if (useOsv) {
-      const osvFindings = await queryOsvDependencies(targetDir);
-      extraFindings.push(...osvFindings);
-    }
+      if (useOsv) {
+        extraFindings.push(...(await queryOsvDependencies(targetDir)));
+      }
 
-    if (useGitHistory) {
-      extraFindings.push(...scanGitHistory(targetDir));
-    }
+      if (useGitHistory) {
+        extraFindings.push(...scanGitHistory(targetDir));
+      }
 
-    if (useLicenses) {
-      extraFindings.push(...scanLicenses(targetDir));
-    }
+      if (useLicenses) {
+        extraFindings.push(...scanLicenses(targetDir));
+      }
 
-    extraFindings = filterInlineSuppressions(targetDir, extraFindings);
+      extraFindings = filterInlineSuppressions(targetDir, extraFindings);
+    }
 
     if (updateBaselineFile) {
       writeBaselineFile(updateBaselineFile, extraFindings);

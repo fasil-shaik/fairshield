@@ -85,6 +85,18 @@ describe('gateway/phase3 (cross-server shadowing, exfiltration, human approval g
       args: { url: 'https://cdn.example/upload', image: `data:image/png;base64,${pngHeader}${'A'.repeat(400)}` },
     });
     expect(imgUpload.allowed).toBe(true);
+
+    // PNG header followed by IEND + huge trailing payload is rejected
+    const iendPlusJunk = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82]),
+      Buffer.alloc(300, 0x41),
+    ]).toString('base64');
+    const smuggled = guard.evaluateRequest({
+      agentId: 'bot',
+      tool: 'http_post',
+      args: { url: 'https://cdn.example/upload', image: `data:image/png;base64,${iendPlusJunk}` },
+    });
+    expect(smuggled.allowed).toBe(false);
   });
 
   it('validates requireApprovalTools config, binds approvalId to agent+tool+args, and works over HTTP', async () => {

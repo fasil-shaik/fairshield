@@ -143,7 +143,10 @@ export function scanTerraformFile(file: WalkedFile): Finding[] {
     .replace(/(^|\s)(?:#|\/\/).*$/gm, '$1');
 
   const checkBlock = (block: string, startLine: number) => {
-    if (/cidr_blocks\s*=\s*\[[\s\S]*?["']0\.0\.0\.0\/0["']/i.test(block)) {
+    if (
+      /cidr_blocks\s*=\s*\[[\s\S]*?["']0\.0\.0\.0\/0["']/i.test(block) ||
+      /cidr_ipv4\s*=\s*["']0\.0\.0\.0\/0["']/i.test(block)
+    ) {
       findings.push({
         ruleId: 'FS-IAC-001',
         pack: 'infra-manifests',
@@ -154,10 +157,13 @@ export function scanTerraformFile(file: WalkedFile): Finding[] {
         line: startLine,
         cwe: 'CWE-284',
         owasp: 'A01:2021',
-        remediation: 'Restrict cidr_blocks to specific trusted IP ranges.',
+        remediation: 'Restrict cidr_blocks / cidr_ipv4 to specific trusted IP ranges.',
       });
     }
-    if (/ipv6_cidr_blocks\s*=\s*\[[\s\S]*?["']::\/0["']/i.test(block)) {
+    if (
+      /ipv6_cidr_blocks\s*=\s*\[[\s\S]*?["']::\/0["']/i.test(block) ||
+      /cidr_ipv6\s*=\s*["']::\/0["']/i.test(block)
+    ) {
       findings.push({
         ruleId: 'FS-IAC-004',
         pack: 'infra-manifests',
@@ -168,7 +174,7 @@ export function scanTerraformFile(file: WalkedFile): Finding[] {
         line: startLine,
         cwe: 'CWE-284',
         owasp: 'A01:2021',
-        remediation: 'Restrict ipv6_cidr_blocks to specific trusted IPv6 ranges.',
+        remediation: 'Restrict ipv6_cidr_blocks / cidr_ipv6 to specific trusted IPv6 ranges.',
       });
     }
   };
@@ -191,6 +197,27 @@ export function scanTerraformFile(file: WalkedFile): Finding[] {
     }
     const startLine = stripped.slice(0, match.index).split(/\r?\n/).length;
     checkBlock(block, startLine);
+  }
+
+  // 3. Insecure variable defaults for CIDR / ingress variables
+  const varRx = /\bvariable\s+"([^"]*(?:cidr|ingress|allowed)[^"]*)"\s*\{[^}]*\}/gi;
+  while ((match = varRx.exec(stripped)) !== null) {
+    const block = match[0];
+    const startLine = stripped.slice(0, match.index).split(/\r?\n/).length;
+    if (/\bdefault\s*=\s*(?:\[[\s\S]*?)?["']0\.0\.0\.0\/0["']/i.test(block)) {
+      findings.push({
+        ruleId: 'FS-IAC-001',
+        pack: 'infra-manifests',
+        severity: 'medium',
+        title: `Terraform variable "${match[1]}" defaults to 0.0.0.0/0`,
+        message: 'Variable default permits unrestricted 0.0.0.0/0 access.',
+        file: file.relativePath,
+        line: startLine,
+        cwe: 'CWE-284',
+        owasp: 'A01:2021',
+        remediation: 'Remove 0.0.0.0/0 from the default or require callers to pass explicit CIDRs.',
+      });
+    }
   }
 
   return findings;

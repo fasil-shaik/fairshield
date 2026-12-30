@@ -534,17 +534,31 @@ function isValidImageDataUri(s: string): boolean {
   if (!m) return false;
   const fmt = m[1]!.toLowerCase();
   const b64 = m[2]!.replace(/\s+/g, '');
-  let head: Buffer;
+  if (b64.length > 10_000_000) return false;
+  let buf: Buffer;
   try {
-    head = Buffer.from(b64.slice(0, 32), 'base64');
+    buf = Buffer.from(b64, 'base64');
   } catch {
     return false;
   }
-  if (fmt === 'png') return head.length >= 4 && head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47;
-  if (fmt === 'jpeg' || fmt === 'jpg') return head.length >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff;
-  if (fmt === 'gif') return head.length >= 4 && head.subarray(0, 4).toString('ascii') === 'GIF8';
+  if (buf.length > 7_500_000) return false;
+  if (fmt === 'png') {
+    if (buf.length < 8 || buf[0] !== 0x89 || buf[1] !== 0x50 || buf[2] !== 0x4e || buf[3] !== 0x47) return false;
+    const iend = buf.indexOf(Buffer.from([0x49, 0x45, 0x4e, 0x44]));
+    if (iend !== -1 && buf.length - (iend + 8) > 64) return false;
+    return true;
+  }
+  if (fmt === 'jpeg' || fmt === 'jpg') {
+    if (buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8 || buf[2] !== 0xff) return false;
+    const eoi = buf.lastIndexOf(Buffer.from([0xff, 0xd9]));
+    if (eoi !== -1 && buf.length - (eoi + 2) > 64) return false;
+    return true;
+  }
+  if (fmt === 'gif') {
+    return buf.length >= 6 && buf.subarray(0, 4).toString('ascii') === 'GIF8';
+  }
   if (fmt === 'webp') {
-    return head.length >= 12 && head.subarray(0, 4).toString('ascii') === 'RIFF' && head.subarray(8, 12).toString('ascii') === 'WEBP';
+    return buf.length >= 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP';
   }
   return false;
 }
@@ -566,7 +580,11 @@ export function detectDataExfiltration(args: Record<string, unknown>): string | 
       return 'Potential data exfiltration blocked: sensitive credential reference sent with outbound URL';
     }
     const compact = s.replace(/\s+/g, '');
-    if (/^[A-Za-z0-9+/]{256,}={0,2}$/.test(compact) || /[A-Za-z0-9+/]{512,}={0,2}/.test(compact) || /\b[0-9a-f]{256,}\b/i.test(compact)) {
+    const isUrl = /^https?:\/\//i.test(compact);
+    if (
+      !isUrl &&
+      (/[A-Za-z0-9+/]{256,}={0,2}/.test(compact) || /\b[0-9a-f]{256,}\b/i.test(compact))
+    ) {
       return 'Potential data exfiltration blocked: large encoded payload sent with outbound URL';
     }
   }

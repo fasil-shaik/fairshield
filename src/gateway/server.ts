@@ -138,7 +138,8 @@ export interface StartedGateway {
 export async function startGatewayServer(config: FairShieldConfig): Promise<StartedGateway> {
   const guard = new FairShieldGuard(config);
   const sessions = new Map<string, DashboardSession>();
-  const upstreamToolsCache = new Map<string, McpToolDefinition[]>();
+  const upstreamToolsCache = new Map<string, { tools: McpToolDefinition[]; updatedAtMs: number }>();
+  const UPSTREAM_TOOLS_TTL_MS = 5 * 60 * 1000;
   const semantic = config.gateway.semanticCheck ? makeSemanticEvaluator(config.gateway.semanticCheck) : undefined;
 
   function findAgent(agentId: string): AgentPolicy | undefined {
@@ -466,8 +467,15 @@ export async function startGatewayServer(config: FairShieldConfig): Promise<Star
           const tools = (upJson as { result?: { tools?: unknown } } | null)?.result?.tools;
           if (Array.isArray(tools)) {
             const typedTools = tools as McpToolDefinition[];
-            upstreamToolsCache.set(upstreamKey, typedTools);
-            const allEntries = Array.from(upstreamToolsCache.entries()).map(([server, t]) => ({ server, tools: t }));
+            const nowMs = Date.now();
+            upstreamToolsCache.set(upstreamKey, { tools: typedTools, updatedAtMs: nowMs });
+            for (const [k, v] of upstreamToolsCache.entries()) {
+              if (nowMs - v.updatedAtMs > UPSTREAM_TOOLS_TTL_MS) upstreamToolsCache.delete(k);
+            }
+            const allEntries = Array.from(upstreamToolsCache.entries()).map(([server, v]) => ({
+              server,
+              tools: v.tools,
+            }));
             const shadow = detectCrossServerShadowing(allEntries);
             if (!shadow.valid) {
               guard.evaluateResponse({ agentId: agent.agentId, tool: 'tools/list', response: upJson });

@@ -160,14 +160,52 @@ export function generateCycloneDxSbom(targetDir: string): CycloneDxSbom {
     }
   }
 
-  // Python requirements.txt (handles extras [std], PEP 508 markers ; ..., skips -e/-r/-- flags)
+  // Python requirements.txt (handles extras [std], PEP 508 markers ; ..., direct URLs @ https://..., and -e ...#egg=)
   const reqPath = join(targetDir, 'requirements.txt');
   if (existsSync(reqPath)) {
     try {
       for (const rawLine of readFileSync(reqPath, 'utf8').split(/\r?\n/)) {
         const noComment = rawLine.split('#')[0]?.trim() ?? '';
         const noMarker = noComment.split(';')[0]?.trim() ?? '';
-        if (!noMarker || noMarker.startsWith('-')) continue;
+        if (!noMarker) continue;
+
+        if (/^-e\s+/i.test(rawLine.trim())) {
+          const eggMatch = /#egg=([A-Za-z0-9_.-]+)/i.exec(rawLine);
+          if (eggMatch?.[1]) {
+            const name = eggMatch[1];
+            if (!seen.has(`pypi:${name}@editable`)) {
+              seen.add(`pypi:${name}@editable`);
+              components.push({
+                type: 'library',
+                name,
+                version: '0.0.0',
+                purl: `pkg:pypi/${name.toLowerCase()}`,
+                scope: 'required',
+                sourceFile: 'requirements.txt',
+              });
+            }
+          }
+          continue;
+        }
+        if (noMarker.startsWith('-')) continue;
+
+        const directUrl = /^([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?\s*@\s*https?:\/\//i.exec(noMarker);
+        if (directUrl?.[1]) {
+          const name = directUrl[1];
+          if (!seen.has(`pypi:${name}@url`)) {
+            seen.add(`pypi:${name}@url`);
+            components.push({
+              type: 'library',
+              name,
+              version: '0.0.0',
+              purl: `pkg:pypi/${name.toLowerCase()}`,
+              scope: 'required',
+              sourceFile: 'requirements.txt',
+            });
+          }
+          continue;
+        }
+
         const m = /^([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?(?:\s*(?:==|>=|~=)\s*([0-9][A-Za-z0-9_.-]*))?$/.exec(noMarker);
         if (m) {
           const name = m[1];
@@ -236,14 +274,12 @@ export function scanLicenses(targetDir: string): Finding[] {
   const sbom = generateCycloneDxSbom(targetDir);
   const findings: Finding[] = [];
 
-  let missingCount = 0;
-  let missingFile = 'package-lock.json';
+  const missingByFile = new Map<string, number>();
   for (const comp of sbom.components) {
     const lic = comp.licenses?.[0]?.license.id;
     const srcFile = comp.sourceFile ?? 'package-lock.json';
     if (!lic) {
-      missingCount++;
-      missingFile = srcFile;
+      missingByFile.set(srcFile, (missingByFile.get(srcFile) ?? 0) + 1);
     } else if (RESTRICTED_LICENSES.test(lic)) {
       const isLgpl = /\bLGPL\b/i.test(lic) && !/\b(?:A?GPL)\b/i.test(lic.replace(/\bLGPL[^\s]*/gi, ''));
       findings.push({
@@ -271,14 +307,14 @@ export function scanLicenses(targetDir: string): Finding[] {
     }
   }
 
-  if (missingCount > 0) {
+  for (const [file, count] of missingByFile.entries()) {
     findings.push({
       ruleId: 'FS-LIC-003',
       pack: 'infra-manifests',
       severity: 'info',
-      title: `${missingCount} dependencies lack a declared SPDX license`,
-      message: `${missingCount} SBOM component(s) in ${missingFile} do not declare a license field.`,
-      file: missingFile,
+      title: `${count} dependencies lack a declared SPDX license`,
+      message: `${count} SBOM component(s) in ${file} do not declare a license field.`,
+      file,
       line: 1,
       remediation: 'Verify license terms for dependencies missing SPDX metadata.',
     });
