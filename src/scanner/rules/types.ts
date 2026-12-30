@@ -4,7 +4,7 @@ import type { WalkedFile } from '../walker.js';
 
 export interface RegexRuleSpec {
   readonly ruleId: string;
-  readonly pack: RulePackId;
+  readonly pack: RulePackId | 'custom';
   readonly severity: Severity;
   readonly title: string;
   readonly message: string;

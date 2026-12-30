@@ -517,11 +517,22 @@ export async function startGatewayServer(config: FairShieldConfig): Promise<Star
           }
         }
 
-        const respVerdict = guard.evaluateResponse({
-          agentId: agent.agentId,
-          tool: method || 'mcp',
-          response: upJson,
-        });
+        const aiRespCfg = config.gateway.aiResponseCheck;
+        const respVerdict = aiRespCfg
+          ? await guard.evaluateResponseWithAiCheck(
+              { agentId: agent.agentId, tool: method || 'mcp', response: upJson },
+              {
+                ...(aiRespCfg.provider ? { provider: aiRespCfg.provider } : {}),
+                ...(aiRespCfg.endpoint ? { endpoint: aiRespCfg.endpoint } : {}),
+                ...(aiRespCfg.model ? { model: aiRespCfg.model } : {}),
+                ...(process.env['FAIRSHIELD_AI_API_KEY'] ? { apiKey: process.env['FAIRSHIELD_AI_API_KEY'] } : {}),
+              },
+            )
+          : guard.evaluateResponse({
+              agentId: agent.agentId,
+              tool: method || 'mcp',
+              response: upJson,
+            });
         if (!respVerdict.allowed) {
           sendJson(res, 403, {
             jsonrpc: '2.0',

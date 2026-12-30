@@ -10,6 +10,7 @@ export interface McpPinCheckResult {
   readonly valid: boolean;
   readonly changed: readonly string[];
   readonly added: readonly string[];
+  readonly removed: readonly string[];
   readonly currentPins: Readonly<Record<string, string>>;
 }
 
@@ -40,6 +41,7 @@ export function verifyMcpToolPins(
   const currentPins = buildMcpToolPins(tools);
   const changed: string[] = [];
   const added: string[] = [];
+  const removed: string[] = [];
 
   for (const [name, hash] of Object.entries(currentPins)) {
     const expected = expectedPins[name];
@@ -49,11 +51,15 @@ export function verifyMcpToolPins(
       changed.push(name);
     }
   }
+  for (const name of Object.keys(expectedPins)) {
+    if (!(name in currentPins)) removed.push(name);
+  }
 
   return {
-    valid: changed.length === 0 && added.length === 0,
+    valid: changed.length === 0 && added.length === 0 && removed.length === 0,
     changed,
     added,
+    removed,
     currentPins,
   };
 }

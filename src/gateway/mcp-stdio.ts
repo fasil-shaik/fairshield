@@ -13,6 +13,11 @@ export interface McpStdioStreams {
 export interface McpStdioOptions {
   /** Hard cap on one JSON-RPC line, in bytes. Oversized lines are dropped with an error. */
   readonly maxLineBytes?: number;
+  readonly aiResponseCheck?: {
+    readonly provider?: 'ollama' | 'openai';
+    readonly endpoint?: string;
+    readonly model?: string;
+  };
 }
 
 /**
@@ -174,53 +179,66 @@ export function attachMcpStdioProxy(
     streams.serverOut,
     maxLineBytes,
     (line) => {
-      let rpc: Record<string, unknown>;
-      try {
-        rpc = JSON.parse(line) as Record<string, unknown>;
-      } catch {
-        streams.clientOut.write(line + '\n');
-        return;
-      }
+      void (async () => {
+        let rpc: Record<string, unknown>;
+        try {
+          rpc = JSON.parse(line) as Record<string, unknown>;
+        } catch {
+          streams.clientOut.write(line + '\n');
+          return;
+        }
 
-      if (rpc['result'] !== undefined) {
-        const tools = (rpc['result'] as { tools?: unknown } | null)?.tools;
-        if (Array.isArray(tools)) {
-          const shadow = detectCrossServerShadowing([{ server: agentId, tools: tools as McpToolDefinition[] }]);
-          if (!shadow.valid) {
+        if (rpc['result'] !== undefined) {
+          const tools = (rpc['result'] as { tools?: unknown } | null)?.tools;
+          if (Array.isArray(tools)) {
+            const shadow = detectCrossServerShadowing([{ server: agentId, tools: tools as McpToolDefinition[] }]);
+            if (!shadow.valid) {
+              writeLine(streams.clientOut, {
+                jsonrpc: '2.0',
+                id: rpc['id'] ?? null,
+                error: {
+                  code: -32003,
+                  message: 'FairShield blocked tools/list due to shadowing directive',
+                },
+              });
+              return;
+            }
+          }
+          const aiRespCfg = options.aiResponseCheck;
+          const check = aiRespCfg
+            ? await guard.evaluateResponseWithAiCheck(
+                { agentId, tool: 'mcp_stdio_response', response: rpc['result'] },
+                {
+                  ...(aiRespCfg.provider ? { provider: aiRespCfg.provider } : {}),
+                  ...(aiRespCfg.endpoint ? { endpoint: aiRespCfg.endpoint } : {}),
+                  ...(aiRespCfg.model ? { model: aiRespCfg.model } : {}),
+                  ...(process.env['FAIRSHIELD_AI_API_KEY'] ? { apiKey: process.env['FAIRSHIELD_AI_API_KEY'] } : {}),
+                },
+              )
+            : guard.evaluateResponse({
+                agentId,
+                tool: 'mcp_stdio_response',
+                response: rpc['result'],
+              });
+          if (!check.allowed) {
             writeLine(streams.clientOut, {
               jsonrpc: '2.0',
               id: rpc['id'] ?? null,
               error: {
                 code: -32003,
-                message: 'FairShield blocked tools/list due to shadowing directive',
+                message: `FairShield blocked upstream response: ${check.reasons.join('; ')}`,
               },
             });
             return;
           }
+          if (check.redactedPayload !== undefined) {
+            writeLine(streams.clientOut, { ...rpc, result: check.redactedPayload });
+            return;
+          }
         }
-        const check = guard.evaluateResponse({
-          agentId,
-          tool: 'mcp_stdio_response',
-          response: rpc['result'],
-        });
-        if (!check.allowed) {
-          writeLine(streams.clientOut, {
-            jsonrpc: '2.0',
-            id: rpc['id'] ?? null,
-            error: {
-              code: -32003,
-              message: `FairShield blocked upstream response: ${check.reasons.join('; ')}`,
-            },
-          });
-          return;
-        }
-        if (check.redactedPayload !== undefined) {
-          writeLine(streams.clientOut, { ...rpc, result: check.redactedPayload });
-          return;
-        }
-      }
 
-      writeLine(streams.clientOut, rpc);
+        writeLine(streams.clientOut, rpc);
+      })();
     },
     (bytes) => {
       writeLine(streams.clientOut, {

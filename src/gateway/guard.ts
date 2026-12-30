@@ -51,6 +51,7 @@ export class FairShieldGuard {
     { bindingHash: string; expiresAtMs: number; agentId: string; tool: string; args: unknown }
   >();
   private readonly approvedIds = new Map<string, { bindingHash: string; expiresAtMs: number }>();
+  private readonly agentWindowSpend = new Map<string, { windowStartMs: number; spend: number; denies: number }>();
 
   constructor(
     private readonly config: FairShieldConfig,
@@ -562,15 +563,35 @@ export class FairShieldGuard {
     });
     const webhookUrl = this.config.gateway.alertWebhookUrl;
     if (webhookUrl) {
-      const maxBudget = this.config.gateway.rateLimit.maxBudgetPerWindow;
-      const costSpike = typeof req.cost === 'number' && maxBudget && req.cost >= maxBudget * 0.5;
+      const agentPolicy = this.findAgentPolicy(req.agentId);
+      const policy = agentPolicy?.rateLimit ?? this.config.gateway.rateLimit;
+      const maxBudget = policy.maxBudgetPerWindow;
+      const now = Date.now();
+      const prev = this.agentWindowSpend.get(req.agentId);
+      const state =
+        prev && now - prev.windowStartMs < policy.windowMs
+          ? prev
+          : { windowStartMs: now, spend: 0, denies: 0 };
+      if (verdict.allowed) {
+        state.spend += req.cost ?? 1;
+      } else if (verdict.decision === 'deny') {
+        state.denies += 1;
+      }
+      this.agentWindowSpend.set(req.agentId, state);
+
+      const costSpike =
+        typeof req.cost === 'number' && maxBudget && (req.cost >= maxBudget * 0.5 || state.spend >= maxBudget * 0.8);
+      const behaviorAnomaly = verdict.decision === 'deny' && state.denies >= 3;
       if (verdict.decision === 'deny' || verdict.decision === 'require_approval' || costSpike) {
+        const title = behaviorAnomaly
+          ? `BEHAVIOR ANOMALY — agent "${req.agentId}" (${state.denies} denials in window)`
+          : costSpike
+            ? `COST ANOMALY — agent "${req.agentId}" tool "${req.tool}" (spend=${state.spend}/${maxBudget})`
+            : `${verdict.decision.toUpperCase()} — agent "${req.agentId}" tool "${req.tool}"`;
         void sendWebhookAlert(webhookUrl, {
           source: 'gateway',
-          title: costSpike
-            ? `COST ANOMALY — agent "${req.agentId}" tool "${req.tool}" (cost=${req.cost})`
-            : `${verdict.decision.toUpperCase()} — agent "${req.agentId}" tool "${req.tool}"`,
-          summary: verdict.reasons.join('; ') || `High cost call (${req.cost}/${maxBudget})`,
+          title,
+          summary: verdict.reasons.join('; ') || `High cost/anomaly (${state.spend}/${maxBudget})`,
         });
       }
     }

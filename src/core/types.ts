@@ -112,6 +112,12 @@ export interface FairShieldConfig {
     readonly approvalTtlMs?: number;
     /** Optional Slack/Discord webhook URL for critical/high gateway alerts. */
     readonly alertWebhookUrl?: string;
+    /** Optional opt-in AI response injection check config for gateway/stdio. */
+    readonly aiResponseCheck?: {
+      readonly provider?: 'ollama' | 'openai';
+      readonly endpoint?: string;
+      readonly model?: string;
+    };
     /** Per-upstream tool pinning: upstreamKey -> toolName -> sha256 of the tool definition. */
     readonly mcpToolPins: Readonly<Record<string, Readonly<Record<string, string>>>>;
     /** Optional out-of-process semantic check; off unless configured. */

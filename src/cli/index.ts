@@ -22,6 +22,7 @@ import { analyzeToolPoisoningWithAi, triageFindingsWithAi } from '../scanner/ai-
 import { scanGitHistory } from '../scanner/git-history.js';
 import { scanPath } from '../scanner/index.js';
 import { queryOsvDependencies } from '../scanner/osv.js';
+import { loadCustomRuleAdapter } from '../scanner/rules/custom.js';
 import { generateCycloneDxSbom, scanLicenses } from '../scanner/sbom.js';
 import {
   filterBaselinedFindings,
@@ -161,7 +162,9 @@ export async function runCli(
     const allowSemgrepRegistry = rest.includes('--semgrep-remote-registry');
     const baselineFile = getFlag(rest, '--baseline');
     const updateBaselineFile = getFlag(rest, '--update-baseline');
+    const rulesFile = getFlag(rest, '--rules');
     const config = loadConfig(targetDir);
+    const customAdapters = rulesFile ? [loadCustomRuleAdapter(rulesFile)] : [];
     let baseResult: ScanResult;
     let extraFindings: typeof baseResult.findings extends readonly (infer T)[] ? T[] : never;
     if (useStaged) {
@@ -192,7 +195,7 @@ export async function runCli(
           mkdirSync(dirname(dest), { recursive: true });
           writeFileSync(dest, buf);
         }
-        baseResult = await scanPath(stagedDir, { config });
+        baseResult = await scanPath(stagedDir, { config, adapters: customAdapters });
         baseResult = { ...baseResult, rootDir: resolve(targetDir) };
         extraFindings = [...baseResult.findings];
 
@@ -212,7 +215,7 @@ export async function runCli(
         rmSync(stagedDir, { recursive: true, force: true });
       }
     } else {
-      baseResult = await scanPath(targetDir, { config });
+      baseResult = await scanPath(targetDir, { config, adapters: customAdapters });
       extraFindings = [...baseResult.findings];
 
       if (adaptersFlag) {
@@ -265,8 +268,15 @@ export async function runCli(
         const mcpPath = join(resolve(targetDir), mcpName);
         if (!existsSync(mcpPath)) continue;
         try {
-          const parsed = JSON.parse(readFileSync(mcpPath, 'utf8')) as { tools?: Array<{ name?: string; description?: string }> };
-          for (const t of parsed.tools ?? []) {
+          const parsed = JSON.parse(readFileSync(mcpPath, 'utf8')) as {
+            tools?: Array<{ name?: string; description?: string }>;
+            mcpServers?: Record<string, { tools?: Array<{ name?: string; description?: string }> }>;
+          };
+          const allTools: Array<{ name?: string; description?: string }> = [...(parsed.tools ?? [])];
+          for (const srv of Object.values(parsed.mcpServers ?? {})) {
+            if (Array.isArray(srv?.tools)) allTools.push(...srv.tools);
+          }
+          for (const t of allTools) {
             if (!t.name || !t.description) continue;
             const adv = await analyzeToolPoisoningWithAi(t.name, t.description, aiOpts);
             if (adv.suspicious) {
@@ -483,6 +493,7 @@ export async function runCli(
     const guard = new FairShieldGuard(config);
     startMcpStdioWrapper(guard, agentId, cmdArgs[0]!, cmdArgs.slice(1), {
       maxLineBytes: config.gateway.maxMcpLineBytes,
+      ...(config.gateway.aiResponseCheck ? { aiResponseCheck: config.gateway.aiResponseCheck } : {}),
     });
     return 0;
   }

@@ -97,7 +97,7 @@ export function validateConfig(cfg: FairShieldConfig): FairShieldConfig {
   if (!isRecord(scanner)) fail('scanner must be an object');
   if (!isRecord(gateway)) fail('gateway must be an object');
   checkKeys(scanner, ['enabledPacks', 'maxFileSizeBytes', 'ignorePatterns', 'failOnSeverity'], 'scanner');
-  checkKeys(gateway, ['port', 'host', 'allowedRoots', 'blockPathTraversal', 'blockDangerousCommands', 'blockSSRF', 'redactSecrets', 'promptInjectionAction', 'rateLimit', 'agents', 'allowUnknownAgents', 'upstreams', 'auditLogPath', 'requireApprovalTools', 'approvalTtlMs', 'alertWebhookUrl', 'mcpToolPins', 'semanticCheck', 'upstreamTimeoutMs', 'maxUpstreamResponseBytes', 'maxMcpLineBytes'], 'gateway');
+  checkKeys(gateway, ['port', 'host', 'allowedRoots', 'blockPathTraversal', 'blockDangerousCommands', 'blockSSRF', 'redactSecrets', 'promptInjectionAction', 'rateLimit', 'agents', 'allowUnknownAgents', 'upstreams', 'auditLogPath', 'requireApprovalTools', 'approvalTtlMs', 'alertWebhookUrl', 'aiResponseCheck', 'mcpToolPins', 'semanticCheck', 'upstreamTimeoutMs', 'maxUpstreamResponseBytes', 'maxMcpLineBytes'], 'gateway');
 
   if (!Array.isArray(scanner['enabledPacks']) || scanner['enabledPacks'].length === 0 ||
       scanner['enabledPacks'].some((p) => !PACKS.includes(p as RulePackId))) {
@@ -129,6 +129,10 @@ export function validateConfig(cfg: FairShieldConfig): FairShieldConfig {
   }
   if (gateway['approvalTtlMs'] !== undefined) {
     posInt(gateway['approvalTtlMs'], 'gateway.approvalTtlMs', 86_400_000);
+  }
+  if (gateway['aiResponseCheck'] !== undefined) {
+    if (!isRecord(gateway['aiResponseCheck'])) fail('gateway.aiResponseCheck must be an object');
+    checkKeys(gateway['aiResponseCheck'], ['provider', 'endpoint', 'model'], 'gateway.aiResponseCheck');
   }
   if (gateway['alertWebhookUrl'] !== undefined) {
     let wh: URL | undefined;

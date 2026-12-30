@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
 import type { Finding, FindingTriage, TriageVerdict } from '../core/types.js';
 import { redactSecretsInPayload } from '../gateway/detectors.js';
@@ -11,6 +11,7 @@ export interface AiTriageOptions {
   readonly maxFindings?: number;
   readonly concurrency?: number;
   readonly timeoutMs?: number;
+  readonly allowedHosts?: readonly string[];
   readonly fetchFn?: (input: string | URL, init?: RequestInit) => Promise<Response>;
 }
 
@@ -26,14 +27,29 @@ function escapeTagDelimiters(text: string): string {
   return text.replace(/<\/?untrusted_(?:code|tool|output)>/gi, (m) => m.replace('<', '&lt;').replace('>', '&gt;'));
 }
 
-function validateAiEndpoint(endpoint: string, hasApiKey: boolean): string {
+const DEFAULT_AI_HOST_ALLOWLIST = new Set([
+  '127.0.0.1',
+  'localhost',
+  '::1',
+  'api.openai.com',
+  'api.anthropic.com',
+]);
+
+function validateAiEndpoint(
+  endpoint: string,
+  hasApiKey: boolean,
+  allowedHosts?: readonly string[],
+): string {
   const url = new URL(endpoint);
   const isLoopback = url.hostname === '127.0.0.1' || url.hostname === 'localhost' || url.hostname === '::1';
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopback)) {
     throw new Error(`AI endpoint must use https:// (or http:// on localhost): ${endpoint}`);
   }
-  if (hasApiKey && url.protocol !== 'https:' && !isLoopback) {
-    throw new Error('Refusing to send API key over non-HTTPS AI endpoint');
+  if (hasApiKey) {
+    const allowSet = allowedHosts ? new Set(allowedHosts) : DEFAULT_AI_HOST_ALLOWLIST;
+    if (!allowSet.has(url.hostname)) {
+      throw new Error(`AI host "${url.hostname}" is not in allowedHosts; refusing to send API key`);
+    }
   }
   return url.toString();
 }
@@ -45,7 +61,11 @@ function readContextLines(rootDir: string, file: string, line: number, radius = 
   if (rel.startsWith('..') || isAbsolute(rel)) return '';
   if (!existsSync(abs)) return '';
   try {
-    const lines = readFileSync(abs, 'utf8').split(/\r?\n/);
+    const realRoot = realpathSync(root);
+    const realAbs = realpathSync(abs);
+    const realRel = relative(realRoot, realAbs);
+    if (realRel.startsWith('..') || isAbsolute(realRel)) return '';
+    const lines = readFileSync(realAbs, 'utf8').split(/\r?\n/);
     const start = Math.max(0, line - 1 - radius);
     const end = Math.min(lines.length, line + radius);
     return lines
@@ -89,7 +109,7 @@ async function callAiJson(
   const rawEndpoint =
     options.endpoint ??
     (provider === 'ollama' ? 'http://127.0.0.1:11434/api/chat' : 'https://api.openai.com/v1/chat/completions');
-  const endpoint = validateAiEndpoint(rawEndpoint, Boolean(options.apiKey));
+  const endpoint = validateAiEndpoint(rawEndpoint, Boolean(options.apiKey), options.allowedHosts);
   const model = options.model ?? (provider === 'ollama' ? 'llama3.2' : 'gpt-4o-mini');
   const fetchFn = options.fetchFn ?? fetch;
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };

@@ -199,13 +199,14 @@ export function scanTerraformFile(
   }
 
   const checkBlock = (block: string, startLine: number) => {
-    const v4Ref = /\bvar\.([A-Za-z0-9_-]+)/g;
+    const v4Ref = /\b(?:var|local)\.([A-Za-z0-9_-]+)/g;
     let usesOpenV4Var = false;
     let usesOpenV6Var = false;
     let vm: RegExpExecArray | null;
     while ((vm = v4Ref.exec(block)) !== null) {
-      if (openIpv4Vars.has(vm[1]!)) usesOpenV4Var = true;
-      if (openIpv6Vars.has(vm[1]!)) usesOpenV6Var = true;
+      const key = vm[0].startsWith('local.') ? `local.${vm[1]!}` : vm[1]!;
+      if (openIpv4Vars.has(key)) usesOpenV4Var = true;
+      if (openIpv6Vars.has(key)) usesOpenV6Var = true;
     }
 
     if (
@@ -245,6 +246,18 @@ export function scanTerraformFile(
       });
     }
   };
+
+  // 1b. Locals blocks: record local.<name> containing 0.0.0.0/0 or ::/0
+  const localsRx = /\blocals\s*\{/gi;
+  while ((match = localsRx.exec(stripped)) !== null) {
+    const { block } = extractHclBlock(stripped, match.index + match[0].length - 1);
+    for (const line of block.split(/\r?\n/)) {
+      const assign = /^\s*([A-Za-z0-9_-]+)\s*=\s*(.+)$/.exec(line);
+      if (!assign) continue;
+      if (/["']0\.0\.0\.0\/0["']/.test(assign[2]!)) openIpv4Vars.add(`local.${assign[1]!}`);
+      if (/["']::\/0["']/.test(assign[2]!)) openIpv6Vars.add(`local.${assign[1]!}`);
+    }
+  }
 
   // 2. Inline ingress { ... } blocks
   const ingressRx = /\bingress\s*\{[\s\S]*?\}/g;
