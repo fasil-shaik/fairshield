@@ -3,7 +3,10 @@ import { createDefaultConfig } from '../core/config.js';
 import type { FairShieldConfig, Finding, ScanResult, Severity } from '../core/types.js';
 import { scanAiMcpFile } from './rules/ai-mcp.js';
 import { CODE_INJECTION_RULES } from './rules/code-injection.js';
+import { CONFIG_FILE_RULES } from './rules/config-files.js';
 import { INFRA_REGEX_RULES, scanPackageJson, scanTerraformFile } from './rules/infra-manifests.js';
+import { POLYGLOT_RULES } from './rules/polyglot.js';
+import { scanRuntimeCves } from './rules/runtime-cve.js';
 import { SECRETS_RULES } from './rules/secrets.js';
 import { runRegexRules, type RuleAdapter } from './rules/types.js';
 import { walkFiles } from './walker.js';
@@ -56,11 +59,14 @@ export async function scanPath(targetDir: string, options: ScanOptions = {}): Pr
     }
     if (enabled.has('code-injection')) {
       findings.push(...runRegexRules(file, CODE_INJECTION_RULES));
+      findings.push(...runRegexRules(file, POLYGLOT_RULES));
     }
     if (enabled.has('infra-manifests')) {
       findings.push(...runRegexRules(file, INFRA_REGEX_RULES));
+      findings.push(...runRegexRules(file, CONFIG_FILE_RULES));
       findings.push(...scanPackageJson(file));
       findings.push(...scanTerraformFile(file, tfSharedVars));
+      findings.push(...scanRuntimeCves(file));
     }
     if (enabled.has('ai-mcp')) {
       findings.push(...scanAiMcpFile(file));
