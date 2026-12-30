@@ -8,6 +8,23 @@ FairShield gives organizations two integrated layers of defense with zero runtim
 
 ## Quickstart
 
+### Zero-Install via `npx` (npm)
+
+```bash
+# Scan any directory with zero local setup (Node >= 24)
+npx fairshield scan .
+
+# Show all commands & options
+npx fairshield --help
+
+# Initialize config, generate SBOM, or start the gateway
+npx fairshield init .
+npx fairshield sbom . --output sbom.cdx.json
+npx fairshield guard .
+```
+
+### From Source
+
 ```bash
 npm install
 npm test

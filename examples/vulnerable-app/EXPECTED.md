@@ -5,7 +5,7 @@
 ## Scan Summary (Observed)
 
 - **Command:** `node dist/cli/index.js scan examples/vulnerable-app --format console`
-- **Files Scanned:** `18` (`0` skipped)
+- **Files Scanned:** `19` (`0` skipped)
 - **Caught:** **53 / 53** (`10` critical, `29` high, `11` medium, `3` low)
 - **Missed:** **0**
 - **False Positives on `safe/` fixtures (`clean.php`, `commented.php`, `Clean.java`, `clean.sh`, `clean.js`):** **0**

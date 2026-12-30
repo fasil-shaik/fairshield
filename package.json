@@ -16,7 +16,7 @@
   "license": "MIT",
   "type": "module",
   "bin": {
-    "fairshield": "./dist/cli/index.js"
+    "fairshield": "dist/cli/index.js"
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
