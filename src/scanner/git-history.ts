@@ -4,6 +4,7 @@ import { redactSecretsInPayload } from '../gateway/detectors.js';
 import type { Finding } from '../core/types.js';
 import { isTestPath } from './rules/code-injection.js';
 import { SECRETS_RULES } from './rules/secrets.js';
+import { matchesIgnore, resolveIgnorePatterns } from './walker.js';
 
 export type GitLogExecFn = (targetDir: string, maxCommits: number) => string;
 
@@ -21,7 +22,9 @@ export function scanGitHistory(
   targetDir: string,
   maxCommits = 200,
   gitExec: GitLogExecFn = defaultGitLog,
+  ignorePatterns: readonly string[] = [],
 ): Finding[] {
+  const allIgnores = resolveIgnorePatterns(ignorePatterns);
   let diff = '';
   try {
     diff = gitExec(targetDir, maxCommits);
@@ -57,8 +60,7 @@ export function scanGitHistory(
     if (!inDiff && line.startsWith('    ')) {
       content = line.trim();
     } else if (inDiff && line.startsWith('+') && !line.startsWith('+++')) {
-      if (isTestPath(currentFile)) continue;
-      if (/^examples\/vulnerable-app\//i.test(currentFile)) continue;
+      if (isTestPath(currentFile) || matchesIgnore(currentFile, allIgnores)) continue;
       content = line.slice(1);
     } else {
       continue;

@@ -109,7 +109,7 @@ export function resolveIgnorePatterns(configured: readonly string[]): string[] {
   return merged;
 }
 
-function matchesIgnore(relPath: string, patterns: readonly string[]): boolean {
+export function matchesIgnore(relPath: string, patterns: readonly string[]): boolean {
   const normalized = relPath.replace(/\\/g, '/');
   for (const pattern of patterns) {
     if (compileIgnoreGlob(pattern).test(normalized)) return true;

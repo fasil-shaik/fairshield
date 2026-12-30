@@ -241,7 +241,7 @@ export async function runCli(
       }
 
       if (useGitHistory) {
-        extraFindings.push(...scanGitHistory(targetDir));
+        extraFindings.push(...scanGitHistory(targetDir, 200, undefined, config.scanner.ignorePatterns));
       }
 
       if (useLicenses) {

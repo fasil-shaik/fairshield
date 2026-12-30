@@ -75,6 +75,24 @@ function readContextLines(rootDir: string, file: string, line: number, radius = 
   }
 }
 
+const DANGEROUS_AI_OUTPUT_RX =
+  /(?:\|\s*(?:ba|z|k|da)?sh\b|\|\s*python\d*\b|\b(?:bash|sh|zsh)\s+-c\b|\brm\s+-[a-z]*r[a-z]*f\b|\biex\b|\bDownloadString\b|\bpowershell\b[^;\n]*-enc|\bInvoke-Expression\b|<script\b|<svg\b[^>\n]*\bon\w+=|\bFunction\s*\(|\beval\s*\(|\bchmod\s+(?:0?777|a\+rwx))/i;
+
+const DIFF_ALLOWLIST_RX = /(?:^|\n)(?:---\s+\S|\+\+\+\s+\S|@@\s+-\d+|diff\s+--git\s|[+-][^\s+-])|```/;
+const SAFE_EXPR_ALLOWLIST_RX = /^[a-zA-Z_$][\w.$[\]()'"`]*$/;
+
+function isSafeSuggestedPatch(patch: string): boolean {
+  if (DIFF_ALLOWLIST_RX.test(patch)) {
+    // Only inspect non-removed lines so `-eval(x);` in a unified diff is allowed while `+...` is checked.
+    const addedOrContext = patch
+      .split(/\r?\n/)
+      .filter((l) => !/^-(?!-)/.test(l))
+      .join('\n');
+    return !DANGEROUS_AI_OUTPUT_RX.test(addedOrContext);
+  }
+  return SAFE_EXPR_ALLOWLIST_RX.test(patch.trim()) && !DANGEROUS_AI_OUTPUT_RX.test(patch);
+}
+
 function parseTriageJson(rawText: string): FindingTriage {
   const jsonMatch = /\{[\s\S]*\}/.exec(rawText);
   if (!jsonMatch) {
@@ -87,15 +105,18 @@ function parseTriageJson(rawText: string): FindingTriage {
       v === 'true_positive' || v === 'likely_false_positive' || v === 'needs_review' ? v : 'needs_review';
     const confRaw = typeof parsed['confidence'] === 'number' ? parsed['confidence'] : 0.5;
     const confidence = Math.max(0, Math.min(1, confRaw));
-    const reason = typeof parsed['reason'] === 'string' ? parsed['reason'].slice(0, 300) : 'No reason provided';
+    const rawReason = typeof parsed['reason'] === 'string' ? parsed['reason'].slice(0, 300) : 'No reason provided';
+    const reason = DANGEROUS_AI_OUTPUT_RX.test(rawReason) ? '[BLOCKED_UNSAFE_REASON]' : rawReason;
     const rawPatch =
       typeof parsed['suggestedPatch'] === 'string' && parsed['suggestedPatch'].trim().length > 0
         ? parsed['suggestedPatch'].slice(0, 500)
         : undefined;
     const suggestedPatch =
-      rawPatch && /(?:\|\s*(?:ba)?sh\b|<script\b|\beval\s*\(|Invoke-Expression)/i.test(rawPatch)
-        ? '[BLOCKED_UNSAFE_PATCH_SUGGESTION]'
-        : rawPatch;
+      rawPatch === undefined
+        ? undefined
+        : isSafeSuggestedPatch(rawPatch)
+          ? rawPatch
+          : '[BLOCKED_UNSAFE_PATCH_SUGGESTION]';
     return { verdict, confidence, reason, ...(suggestedPatch ? { suggestedPatch } : {}) };
   } catch {
     return { verdict: 'needs_review', confidence: 0.5, reason: 'Invalid JSON in AI triage output' };

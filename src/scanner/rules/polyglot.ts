@@ -387,14 +387,12 @@ export const POLYGLOT_RULES: readonly RegexRuleSpec[] = [
  */
 export function runPolyglotRules(file: WalkedFile): Finding[] {
   const hasDisallowDoctype = file.content.includes('disallow-doctype-decl');
-  const maskedContent = file.content.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '));
-  const raw = runRegexRules({ ...file, content: maskedContent }, POLYGLOT_RULES);
+  const raw = runRegexRules(file, POLYGLOT_RULES);
   const lines = file.content.split(/\r?\n/);
 
   return raw.filter((f) => {
     if (f.ruleId === 'FS-JAVA-001' && hasDisallowDoctype) return false;
     const lineText = lines[f.line - 1] ?? '';
-    if (/^\s*(?:\/\/|#(?!!)|\/\*|\*)/.test(lineText)) return false;
     if (f.ruleId === 'FS-PHP-001' && /(?:=|echo|return|\()\s*["'][^"']*unserialize\s*\(/i.test(lineText)) return false;
     return true;
   });

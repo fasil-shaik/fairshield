@@ -107,7 +107,13 @@ function collectPathValues(
 }
 
 function decodeRepeatedly(val: string): string {
-  let decoded = val;
+  let decoded = val
+    .replace(/[\p{Cf}\u034F]/gu, '')
+    .normalize('NFKC')
+    .replace(/%u([0-9a-f]{4})/gi, (_m, hex: string) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/%(?:c0%ae|e0%80%ae|f0%80%80%ae)/gi, '.')
+    .replace(/%c0%af/gi, '/')
+    .replace(/%c1%9c/gi, '\\');
   for (let i = 0; i < 5; i++) {
     try {
       const next = decodeURIComponent(decoded);
@@ -115,7 +121,7 @@ function decodeRepeatedly(val: string): string {
       decoded = next;
     } catch { break; }
   }
-  return decoded.normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g, '');
+  return decoded.replace(/[\p{Cf}\u034F]/gu, '').normalize('NFKC');
 }
 
 function isInside(root: string, candidate: string): boolean {
@@ -147,7 +153,12 @@ export function detectPathTraversal(args: Record<string, unknown>, allowedRoots:
     if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(decoded) || decoded.startsWith('\\\\')) {
       return `Path traversal or UNC path blocked in "${key}": ${val}`;
     }
-    if (!pathKey) continue;
+    if (!pathKey) {
+      if (/^(?:\/(?:etc|proc|sys|dev|boot|root|private\/etc)(?:\/|$)|[a-z]:[\\/]windows(?:[\\/]|$))/i.test(decoded)) {
+        return `Sensitive system path blocked in "${key}": ${val}`;
+      }
+      continue;
+    }
     const windowsAbs = /^[a-z]:[\\/]/i.test(decoded);
     if (isAbsolute(decoded) || windowsAbs) {
       if (allowedRoots.length === 0) return `Absolute path blocked (no allowedRoots configured) in "${key}": ${val}`;

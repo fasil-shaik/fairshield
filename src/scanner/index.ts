@@ -4,6 +4,7 @@ import type { FairShieldConfig, Finding, ScanResult, Severity } from '../core/ty
 import { scanAiMcpFile } from './rules/ai-mcp.js';
 import { CODE_INJECTION_RULES } from './rules/code-injection.js';
 import { CONFIG_FILE_RULES } from './rules/config-files.js';
+import { maskCodeComments } from './rules/comments.js';
 import { INFRA_REGEX_RULES, scanPackageJson, scanTerraformFile } from './rules/infra-manifests.js';
 import { runPolyglotRules } from './rules/polyglot.js';
 import { scanRuntimeCves } from './rules/runtime-cve.js';
@@ -58,11 +59,22 @@ export async function scanPath(targetDir: string, options: ScanOptions = {}): Pr
       findings.push(...runRegexRules(file, SECRETS_RULES));
     }
     if (enabled.has('code-injection')) {
-      findings.push(...runRegexRules(file, CODE_INJECTION_RULES));
-      findings.push(...runPolyglotRules(file));
+      const commentMasked = maskCodeComments(file.content, file.relativePath);
+      const maskedFile = commentMasked === file.content ? file : { ...file, content: commentMasked };
+      findings.push(...runRegexRules(maskedFile, CODE_INJECTION_RULES));
+      findings.push(...runPolyglotRules(maskedFile));
     }
     if (enabled.has('infra-manifests')) {
-      findings.push(...runRegexRules(file, INFRA_REGEX_RULES));
+      const infraMasked = maskCodeComments(file.content, file.relativePath);
+      const infraFile = infraMasked === file.content ? file : { ...file, content: infraMasked };
+      const infraLines = infraFile.content.split(/\r?\n/);
+      findings.push(
+        ...runRegexRules(infraFile, INFRA_REGEX_RULES).filter((f) => {
+          if (f.ruleId !== 'FS-INF-009') return true;
+          const lineText = infraLines[f.line - 1] ?? '';
+          return !/^\s*echo\s+(?:"[^$`"]*"|'[^']*')\s*(?:;.*)?$/i.test(lineText);
+        }),
+      );
       findings.push(...runRegexRules(file, CONFIG_FILE_RULES));
       findings.push(...scanPackageJson(file));
       findings.push(...scanTerraformFile(file, tfSharedVars));

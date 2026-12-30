@@ -105,8 +105,8 @@ export function scanRuntimeCves(file: WalkedFile): Finding[] {
           remediation: 'Upgrade base image to eclipse-temurin:17 or 21.',
         });
       }
-      const pyM = /^\s*FROM\s+(?:[\w./-]+\/)?python:(\d+)\.(\d+)(?:\.\d+)?/i.exec(line);
-      if (pyM?.[1] && pyM[2] && (Number(pyM[1]) < 3 || (Number(pyM[1]) === 3 && Number(pyM[2]) < 9))) {
+      const pyM = /^\s*FROM\s+(?:--\S+\s+)*(?:[\w./-]+\/)?python:(\d+)\.(\d+)(?:\.\d+)?/i.exec(line);
+      if (pyM?.[1] && pyM[2] && (Number(pyM[1]) < 3 || (Number(pyM[1]) === 3 && Number(pyM[2]) < 11))) {
         findings.push({
           ruleId: 'FS-CVE-PY-001',
           pack: 'infra-manifests',
@@ -171,7 +171,7 @@ export function scanRuntimeCves(file: WalkedFile): Finding[] {
         const isEol =
           parsed &&
           (parsed.parts[0] < 3 ||
-            (parsed.parts[0] === 3 && (op === '<' ? parsed.parts[1] <= 9 : parsed.parts[1] < 9)));
+            (parsed.parts[0] === 3 && (op === '<' ? parsed.parts[1] <= 11 : parsed.parts[1] < 11)));
         if (isEol) {
           findings.push({
             ruleId: 'FS-CVE-PY-001',
@@ -183,6 +183,59 @@ export function scanRuntimeCves(file: WalkedFile): Finding[] {
             line: i + 1,
             cwe: 'CWE-1104',
             remediation: 'Upgrade to Python 3.11+ or 3.12+.',
+          });
+        }
+      }
+    }
+  }
+
+  if (/(?:^|\/)\.python-version$/i.test(p)) {
+    const lines = file.content.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const trimmed = (lines[i] ?? '').trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const m = /^(\d+)\.(\d+)(?:\.\d+)?/.exec(trimmed);
+      if (m?.[1] && m[2] && (Number(m[1]) < 3 || (Number(m[1]) === 3 && Number(m[2]) < 11))) {
+        findings.push({
+          ruleId: 'FS-CVE-PY-001',
+          pack: 'infra-manifests',
+          severity: 'medium',
+          title: `End-of-life Python version (${trimmed}) in .python-version`,
+          message: `Python ${trimmed} is EOL and no longer receives security fixes.`,
+          file: p,
+          line: i + 1,
+          cwe: 'CWE-1104',
+          remediation: 'Upgrade to Python 3.11+ or 3.12+.',
+        });
+      }
+      break;
+    }
+  }
+
+  if (/(?:^|\/)pyproject\.toml$/i.test(p)) {
+    const lines = file.content.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const reqM = /^\s*requires-python\s*=\s*["']([^"']+)["']/i.exec(lines[i] ?? '');
+      if (!reqM?.[1]) continue;
+      const spec = reqM[1];
+      const opM = /(<=|==|~=|>=|<)\s*(\d+)\.(\d+)/.exec(spec);
+      if (opM?.[1] && opM[2] && opM[3]) {
+        const op = opM[1];
+        const maj = Number(opM[2]);
+        const min = Number(opM[3]);
+        const isEol =
+          maj < 3 || (maj === 3 && (op === '<' ? min <= 11 : min < 11));
+        if (isEol) {
+          findings.push({
+            ruleId: 'FS-CVE-PY-001',
+            pack: 'infra-manifests',
+            severity: 'medium',
+            title: `End-of-life Python requirement (${spec}) in pyproject.toml`,
+            message: `requires-python "${spec}" targets EOL Python (< 3.11).`,
+            file: p,
+            line: i + 1,
+            cwe: 'CWE-1104',
+            remediation: 'Update requires-python to ">=3.11" or ">=3.12".',
           });
         }
       }
