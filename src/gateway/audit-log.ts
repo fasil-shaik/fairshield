@@ -77,6 +77,9 @@ export class HashChainedAuditLog {
       return;
     }
     const last = parseLine(lines[lines.length - 1]!, lines.length);
+    if (!head && strict) {
+      throw new Error('FairShield audit log head record is missing; refusing to continue');
+    }
     if (head && strict && (head.seq !== last.seq || head.hash !== last.hash || head.totalEntries !== lines.length)) {
       throw new Error('FairShield audit log tail does not match its head record (possible truncation); refusing to continue');
     }
@@ -113,7 +116,7 @@ export class HashChainedAuditLog {
     const release = this.acquireLock();
     try {
       // Re-read tail under lock so concurrent processes cannot fork seq/hash.
-      this.syncFromDisk(false);
+      this.syncFromDisk(true);
       const base: Omit<AuditEvent, 'hash'> = {
         seq: this.seq + 1,
         timestamp: new Date().toISOString(),
@@ -134,12 +137,15 @@ export class HashChainedAuditLog {
         closeSync(fd);
       }
       const totalEntries = readLines(this.filePath).length;
-      const head: AuditHead = {
+      const headWithoutMac: AuditHead = {
         seq: full.seq,
         hash,
         totalEntries,
         macAlg: this.key ? 'hmac-sha256' : 'sha256',
-        ...(this.key ? { mac: computeHeadMac({ seq: full.seq, hash, totalEntries }, this.key) } : {}),
+      };
+      const head: AuditHead = {
+        ...headWithoutMac,
+        ...(this.key ? { mac: computeHeadMac(headWithoutMac, this.key) } : {}),
       };
       const headTmp = `${auditHeadPath(this.filePath)}.tmp`;
       writeSync(openSync(headTmp, 'w'), JSON.stringify(head));
@@ -184,8 +190,11 @@ export function verifyAuditLog(filePath: string): AuditVerificationResult {
   } catch {
     return { valid: false, totalEntries: lines.length, reason: 'Audit head record is corrupt' };
   }
+  if (!head) {
+    return { valid: false, totalEntries: lines.length, reason: 'Audit head record is missing' };
+  }
   const key = resolveAuditKey();
-  if (head?.macAlg === 'hmac-sha256') {
+  if (head.macAlg === 'hmac-sha256') {
     if (!key) {
       return { valid: false, totalEntries: lines.length, reason: 'Audit log is keyed (HMAC-SHA-256); set FAIRSHIELD_AUDIT_KEY to verify it' };
     }
@@ -193,8 +202,11 @@ export function verifyAuditLog(filePath: string): AuditVerificationResult {
       return { valid: false, totalEntries: lines.length, reason: 'Audit head record MAC mismatch' };
     }
   }
+  if (key && head.macAlg !== 'hmac-sha256') {
+    return { valid: false, totalEntries: lines.length, reason: 'Audit log is not HMAC-protected but FAIRSHIELD_AUDIT_KEY is set' };
+  }
   if (lines.length === 0) {
-    if (head && head.totalEntries > 0) {
+    if (head.totalEntries > 0) {
       return { valid: false, totalEntries: 0, reason: 'Audit log truncated: head record expects entries' };
     }
     return { valid: true, totalEntries: 0 };
@@ -214,12 +226,12 @@ export function verifyAuditLog(filePath: string): AuditVerificationResult {
       return { valid: false, totalEntries: lines.length, tamperedLine: i + 1, reason: 'prevHash mismatch' };
     }
     const { hash, ...rest } = parsed;
-    if (hash !== computeEventHash(rest, head?.macAlg === 'hmac-sha256' ? key : undefined)) {
+    if (hash !== computeEventHash(rest, head.macAlg === 'hmac-sha256' ? key : undefined)) {
       return { valid: false, totalEntries: lines.length, tamperedLine: i + 1, reason: 'SHA-256 hash mismatch' };
     }
     expectedPrev = hash;
   }
-  if (head && (head.totalEntries !== lines.length || head.hash !== expectedPrev || head.seq !== lines.length)) {
+  if (head.totalEntries !== lines.length || head.hash !== expectedPrev || head.seq !== lines.length) {
     return { valid: false, totalEntries: lines.length, reason: 'Audit log tail truncated or extended vs head record' };
   }
   return { valid: true, totalEntries: lines.length };

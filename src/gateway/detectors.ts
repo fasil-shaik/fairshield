@@ -61,21 +61,46 @@ function mapStrings(value: unknown, transform: (s: string) => string): unknown {
 const PATH_KEYS = new Set([
   'path', 'file', 'filepath', 'file_path', 'filename', 'target', 'cwd', 'dir', 'directory',
   'root', 'input', 'output', 'src', 'source', 'dest', 'destination', 'folder',
+  'location', 'uripath', 'pathname', 'localpath', 'fullpath', 'relativepath', 'absolutepath',
+  'workdir', 'workingdirectory', 'homedir', 'basedir', 'outdir', 'outputdir', 'inputdir',
 ]);
 
-function collectPathValues(value: unknown, out: Array<{ key: string; val: string }> = []): Array<{ key: string; val: string }> {
-  if (Array.isArray(value)) {
-    for (const item of value) collectPathValues(item, out);
-  } else if (value && typeof value === 'object') {
-    for (const [key, val] of Object.entries(value)) {
-      if (PATH_KEYS.has(key.toLowerCase())) {
-        if (typeof val === 'string') out.push({ key, val });
-        else if (Array.isArray(val)) {
-          for (const item of val) if (typeof item === 'string') out.push({ key, val: item });
+/** Keys whose values are file/message contents, not paths: a `..` in prose is not traversal. */
+const CONTENT_KEYS = new Set([
+  'content', 'contents', 'body', 'text', 'code', 'sql', 'message', 'prompt', 'description',
+  'summary', 'note', 'notes', 'comment', 'query', 'script', 'html', 'markdown', 'data',
+]);
+
+function isPathKey(key: string): boolean {
+  const normalized = key.toLowerCase().replace(/[_-]/g, '');
+  if (PATH_KEYS.has(key.toLowerCase()) || PATH_KEYS.has(normalized)) return true;
+  // Tool-specific names (uriPath, fileLocation, targetDir, ...) still count.
+  return /(?:path|file|dir|folder|location|directory)$/.test(normalized) ||
+    /^(?:path|file|dir|folder|location|directory)/.test(normalized);
+}
+
+interface PathCandidate { key: string; val: string; pathKey: boolean }
+
+function collectPathValues(
+  value: unknown,
+  out: PathCandidate[] = [],
+  parentKey = '',
+): PathCandidate[] {
+  if (typeof value === 'string') {
+    if (!CONTENT_KEYS.has(parentKey.toLowerCase())) {
+      out.push({ key: parentKey || '(value)', val: value, pathKey: isPathKey(parentKey) });
+      if (/^file:\/\//i.test(value)) {
+        try {
+          out.push({ key: parentKey || '(value)', val: decodeURIComponent(new URL(value).pathname), pathKey: true });
+        } catch {
+          out.push({ key: parentKey || '(value)', val: value.replace(/^file:\/\//i, ''), pathKey: true });
         }
       }
-      collectPathValues(val, out);
     }
+  } else if (Array.isArray(value)) {
+    for (const item of value) collectPathValues(item, out, parentKey);
+  } else if (value && typeof value === 'object') {
+    for (const [key, val] of Object.entries(value)) collectPathValues(val, out, key);
   }
   return out;
 }
@@ -115,12 +140,13 @@ function realCandidate(absPath: string): string {
 }
 
 export function detectPathTraversal(args: Record<string, unknown>, allowedRoots: readonly string[]): string | null {
-  for (const { key, val } of collectPathValues(args)) {
+  for (const { key, val, pathKey } of collectPathValues(args)) {
     const decoded = decodeRepeatedly(val);
     if (decoded.includes('\0')) return `Null byte blocked in "${key}"`;
     if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(decoded) || decoded.startsWith('\\\\')) {
       return `Path traversal or UNC path blocked in "${key}": ${val}`;
     }
+    if (!pathKey) continue;
     const windowsAbs = /^[a-z]:[\\/]/i.test(decoded);
     if (isAbsolute(decoded) || windowsAbs) {
       if (allowedRoots.length === 0) return `Absolute path blocked (no allowedRoots configured) in "${key}": ${val}`;
@@ -248,40 +274,89 @@ function isPrivateIpv4(o: number[]): boolean {
     (a === 169 && b === 254) ||
     (a === 100 && b >= 64 && b <= 127) ||
     (a === 192 && b === 0) ||
+    (a === 192 && b === 88 && o[2] === 99) ||
     (a === 198 && (b === 18 || b === 19)) ||
+    (a === 192 && b === 0 && o[2] === 2) ||
+    (a === 198 && b === 51 && o[2] === 100) ||
+    (a === 203 && b === 0 && o[2] === 113) ||
     a >= 224
   );
+}
+
+/** Expand an IPv6 literal to eight 16-bit groups, or null if it is not one. */
+export function parseIpv6(address: string): number[] | null {
+  let h = address.toLowerCase().replace(/^\[|\]$/g, '').split('%')[0]!;
+  if (!h.includes(':')) return null;
+  // Embedded dotted IPv4 tail (::ffff:127.0.0.1, 64:ff9b::10.0.0.1)
+  const lastColon = h.lastIndexOf(':');
+  const tail = h.slice(lastColon + 1);
+  if (tail.includes('.')) {
+    const v4 = parseNumericIp(tail);
+    if (!v4) return null;
+    const hi = ((v4[0]! << 8) | v4[1]!).toString(16);
+    const lo = ((v4[2]! << 8) | v4[3]!).toString(16);
+    h = `${h.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+  const halves = h.split('::');
+  if (halves.length > 2) return null;
+  const parseGroups = (part: string): number[] | null => {
+    if (part === '') return [];
+    const groups: number[] = [];
+    for (const g of part.split(':')) {
+      if (!/^[0-9a-f]{1,4}$/.test(g)) return null;
+      groups.push(parseInt(g, 16));
+    }
+    return groups;
+  };
+  if (halves.length === 1) {
+    const groups = parseGroups(halves[0]!);
+    return groups && groups.length === 8 ? groups : null;
+  }
+  const left = parseGroups(halves[0]!);
+  const right = parseGroups(halves[1]!);
+  if (!left || !right || left.length + right.length > 7) return null;
+  return [...left, ...Array(8 - left.length - right.length).fill(0), ...right];
+}
+
+function embeddedIpv4(groups: number[]): number[] {
+  return [(groups[6]! >> 8) & 0xff, groups[6]! & 0xff, (groups[7]! >> 8) & 0xff, groups[7]! & 0xff];
+}
+
+/** True only for a real IP literal in a private, loopback, link-local or reserved range. */
+export function isPrivateAddress(address: string): boolean {
+  const bare = address.replace(/^\[|\]$/g, '');
+  const numeric = parseNumericIp(bare);
+  if (numeric) return isPrivateIpv4(numeric);
+  const g = parseIpv6(bare);
+  if (!g) return false;
+  const [a, b] = [g[0]!, g[1]!];
+  if (g.every((x) => x === 0)) return true; // :: unspecified
+  if (g.slice(0, 7).every((x) => x === 0) && g[7] === 1) return true; // ::1 loopback
+  if (g.slice(0, 5).every((x) => x === 0) && g[5] === 0xffff) return isPrivateIpv4(embeddedIpv4(g)); // v4-mapped
+  if (a === 0x0064 && b === 0xff9b) {
+    // NAT64: 64:ff9b::/96 embeds the v4 target; 64:ff9b:1::/48 is local-use.
+    if (g[2] === 0x0001) return true;
+    return isPrivateIpv4(embeddedIpv4(g));
+  }
+  if (a === 0x0100 && b === 0 && g[2] === 0 && g[3] === 0) return true; // 100::/64 discard
+  if (a === 0x2001 && b === 0x0db8) return true; // documentation
+  if (a === 0x2001 && b === 0x0000) return true; // Teredo embeds a v4 endpoint
+  if (a === 0x2001 && (b & 0xfff0) === 0x0010) return true; // ORCHID (deprecated)
+  if (a === 0x2001 && (b & 0xfff0) === 0x0020) return true; // ORCHIDv2
+  if (a === 0x2002) return isPrivateIpv4([(b >> 8) & 0xff, b & 0xff, (g[2]! >> 8) & 0xff, g[2]! & 0xff]); // 6to4
+  if ((a & 0xfe00) === 0xfc00) return true; // fc00::/7 unique-local
+  if ((a & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+  if ((a & 0xffc0) === 0xfec0) return true; // fec0::/10 site-local (deprecated)
+  if ((a & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+  if (a === 0x5f00) return true; // SRv6 SIDs
+  return false;
 }
 
 export function isPrivateOrMetadataHost(hostname: string): boolean {
   let h = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
   try { h = decodeURIComponent(h); } catch { /* keep raw */ }
-  if (
-    h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal') ||
-    h === 'metadata.google.internal' || h === '::1' || h === '::' ||
-    h.startsWith('fc') && h.includes(':') || h.startsWith('fd') && h.includes(':') ||
-    h.startsWith('fe80:') || h.startsWith('ff') && h.includes(':')
-  ) return true;
-  const mapped = /^::ffff:(.+)$/.exec(h);
-  if (mapped) {
-    const inner = mapped[1]!;
-    if (inner.includes('.')) {
-      const ip = parseNumericIp(inner);
-      return ip ? isPrivateIpv4(ip) : true;
-    }
-    const seg = inner.split(':');
-    if (seg.length === 2) {
-      const hi = parseInt(seg[0]!, 16);
-      const lo = parseInt(seg[1]!, 16);
-      if (!Number.isNaN(hi) && !Number.isNaN(lo)) {
-        return isPrivateIpv4([(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff]);
-      }
-    }
-    return true;
-  }
-  const ip = parseNumericIp(h);
-  if (ip) return isPrivateIpv4(ip);
-  return false;
+  if (isPrivateHostname(h)) return true;
+  return isPrivateAddress(h);
 }
 
 const URL_RX = /https?:\/\/[^\s'"<>)}\]]+/gi;
@@ -298,7 +373,12 @@ function collectSsrfCandidates(args: Record<string, unknown>): string[] {
     if (Array.isArray(value)) value.forEach(walk);
     else if (value && typeof value === 'object') {
       for (const [k, v] of Object.entries(value)) {
-        if (HOST_KEYS.has(k.toLowerCase()) && typeof v === 'string' && !/^https?:\/\//i.test(v.trim())) {
+        if (
+          HOST_KEYS.has(k.toLowerCase()) &&
+          typeof v === 'string' &&
+          !/^[a-z][a-z0-9+.-]*:\/\//i.test(v.trim()) &&
+          /^[a-z0-9.-]+(?::\d+)?(?:\/|$)/i.test(v.trim())
+        ) {
           candidates.push(`http://${v.trim()}`);
         }
         walk(v);
@@ -332,30 +412,10 @@ export function scanSsrfLiterals(args: Record<string, unknown>): SsrfLiteralScan
     if (isPrivateOrMetadataHost(url.hostname)) {
       return { hit: `SSRF target blocked (${url.hostname})`, pendingHosts: [] };
     }
-    if (parseNumericIp(bare) || /^[0-9a-f:.]+$/i.test(bare) === false) {
-      // a plain hostname that needs DNS
-    }
-    pending.add(url.hostname.toLowerCase());
+    // IP literals were fully classified above; only names need DNS.
+    if (!parseNumericIp(bare) && !parseIpv6(bare)) pending.add(url.hostname.toLowerCase());
   }
   return { hit: null, pendingHosts: [...pending] };
-}
-
-/** True only for a real IP literal in a private, loopback, link-local or reserved range. */
-export function isPrivateAddress(address: string): boolean {
-  const bare = address.replace(/^\[|\]$/g, '');
-  const numeric = parseNumericIp(bare);
-  if (numeric) return isPrivateIpv4(numeric);
-  const mapped = /^::ffff:(.+)$/i.exec(bare);
-  if (mapped) {
-    const inner = mapped[1]!;
-    const innerNumeric = parseNumericIp(inner);
-    if (innerNumeric) return isPrivateIpv4(innerNumeric);
-    return true;
-  }
-  if (/^f[cd][0-9a-f]{0,2}:/i.test(bare)) return true;
-  if (/^fe[89ab][0-9a-f]?:/i.test(bare)) return true;
-  if (bare === '::1' || bare === '::') return true;
-  return false;
 }
 
 /** Hostname-only checks. Never inspects the prefix of a public name. */
@@ -407,14 +467,22 @@ export async function detectSSRFAsync(args: Record<string, unknown>, options: Ss
   const resolveHost =
     options.resolveHost ?? ((host: string): Promise<readonly string[]> => defaultResolveHost(host, timeoutMs));
 
-  for (const host of literal.pendingHosts.slice(0, options.maxHostsToResolve ?? 16)) {
+  const maxHosts = options.maxHostsToResolve ?? 16;
+  if (literal.pendingHosts.length > maxHosts) {
+    return `SSRF target blocked (too many hostnames to verify: ${literal.pendingHosts.length} > ${maxHosts})`;
+  }
+  for (const host of literal.pendingHosts) {
     if (isPrivateHostname(host)) return `SSRF target blocked (${host})`;
     let addresses: readonly string[];
     try {
       addresses = await resolveHost(host);
     } catch {
-      // Unresolvable host: there is nothing for the agent to reach.
-      continue;
+      // Fail closed: an unverifiable hostname must not be treated as public.
+      // (A name that fails here may still resolve for the fetching tool.)
+      return `SSRF target blocked (${host} could not be resolved for verification)`;
+    }
+    if (addresses.length === 0) {
+      return `SSRF target blocked (${host} resolved to no addresses)`;
     }
     for (const address of addresses) {
       if (isPrivateAddress(address)) {

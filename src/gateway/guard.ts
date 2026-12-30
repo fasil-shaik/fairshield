@@ -81,6 +81,7 @@ export class FairShieldGuard {
     req: ToolCallRequest,
     recordAudit: boolean,
     precomputedSsrf: string | null | undefined,
+    chargeQuota = true,
   ): GuardVerdict {
     const finish = (verdict: GuardVerdict): GuardVerdict =>
       recordAudit ? this.finishRequest(req, verdict) : verdict;
@@ -181,6 +182,31 @@ export class FairShieldGuard {
     }
 
     // 4. The call will run, so charge it now. Denied calls never reach this.
+    // Semantic evaluation defers charging until it has also allowed the call,
+    // so a semantic deny neither consumes quota nor writes a second entry.
+    if (!chargeQuota) {
+      if (gw.redactSecrets) {
+        const { redacted, hit } = redactSecretsInPayload(req.args);
+        if (hit) {
+          return finish({
+            decision: 'redact',
+            allowed: true,
+            reasons: ['Secret pattern redacted from tool arguments'],
+            ruleHits: ['FS-GW-SECRET-REDACTED'],
+            redactedPayload: redacted,
+            remainingQuota: quota.remainingRequests,
+          });
+        }
+      }
+      return finish({
+        decision: 'allow',
+        allowed: true,
+        reasons: [],
+        ruleHits: [],
+        redactedPayload: req.args,
+        remainingQuota: quota.remainingRequests,
+      });
+    }
     const charged = this.limiter.consume(req.agentId, agentPolicy?.rateLimit ?? gw.rateLimit, req.cost ?? 1);
     if (!charged.allowed) {
       return finish({
@@ -228,7 +254,9 @@ export class FairShieldGuard {
     // Evaluate without recording, then write exactly one audit entry for the
     // call: the semantic verdict is part of the same call, not a second one.
     const ssrfHit = this.config.gateway.blockSSRF ? await detectSSRFAsync(req.args) : null;
-    const base = this.evaluateRequestInternal(req, false, ssrfHit);
+    // No audit entry and no quota charge yet: both happen exactly once, after
+    // the semantic verdict is known.
+    const base = this.evaluateRequestInternal(req, false, ssrfHit, false);
     if (!base.allowed) {
       return this.finishRequest(req, base);
     }
@@ -242,7 +270,18 @@ export class FairShieldGuard {
         ...(base.remainingQuota !== undefined ? { remainingQuota: base.remainingQuota } : {}),
       });
     }
-    return this.finishRequest(req, base);
+    const policy = this.findAgentPolicy(req.agentId)?.rateLimit ?? this.config.gateway.rateLimit;
+    const charged = this.limiter.consume(req.agentId, policy, req.cost ?? 1);
+    if (!charged.allowed) {
+      return this.finishRequest(req, {
+        decision: 'rate_limit',
+        allowed: false,
+        reasons: [charged.reason ?? 'Fair-usage quota exceeded'],
+        ruleHits: ['FS-GW-RATE-LIMIT'],
+        remainingQuota: charged.remainingRequests,
+      });
+    }
+    return this.finishRequest(req, { ...base, remainingQuota: charged.remainingRequests });
   }
 
   evaluateResponse(check: ToolResponseCheck): GuardVerdict {
