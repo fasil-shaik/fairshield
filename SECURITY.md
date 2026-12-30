@@ -2,12 +2,14 @@
 
 ## Reporting a vulnerability
 
-Please report security issues **privately**, not in a public issue.
+GitHub private security advisories are the only reporting route:
+https://github.com/fasil-shaik/fairshield/security/advisories/new
 
-1. **Preferred:** open a private security advisory at
-   https://github.com/fasil-shaik/fairshield/security/advisories/new
-   This gives us a private thread, a place to prepare a fix, and a CVE request if one is warranted.
-2. If you cannot use GitHub advisories, open a normal issue that says only that you have a security report and asks for a private channel. Do not include details, proof of concept, or affected files in the public issue.
+A public issue is **not** a private route. Do not open one with details, a proof
+of concept, affected files, or a version. There is no email address for security
+reports: an address on a public repository collects spam, and an advisory gives
+us a private thread, a place to prepare a fix, and a CVE request when one is
+warranted.
 
 Please include: affected version or commit, steps to reproduce, the impact you think it has, and any suggested fix. We will confirm receipt, tell you what we plan to do, and credit you in the advisory unless you ask us not to.
 
@@ -27,13 +29,18 @@ What it does not do: an attacker with write access to **both** the log and the a
 
 **Unauthenticated traffic** is logged, but capped at 20 entries per client address and 200 per minute in total, after which entries are dropped and counted. A caller cannot use 401s to grow the log without bound.
 
-**Rate limits are per process and in memory.** A restart resets them and two processes do not share a budget. Denied calls do not consume quota.
+**Rate limits are per process and in memory.** A restart resets them and two processes do not share a budget; a shared store is a known limitation and out of scope for now. Denied calls do not consume quota.
 
 ## What FairShield is not
 
 - **Not a sandbox.** Command, traversal and SSRF detection are heuristics that normalise and decode common obfuscation first. They catch common cases, not every case.
 - **Not a guarantee that a tool call is safe.** The gateway returns verdicts; only the `/mcp` proxy, the stdio wrapper and callers that honour the verdict actually stop a call.
 - **Not a fixer.** The scanner reports; it does not patch.
+
+**Test paths are scanned for secrets, not for injection patterns.** A key
+committed in a test is still a leaked key, so the secrets rules apply there. The
+code-injection and dangerous-command rules skip test and fixture paths, because
+a test that exercises a rule has to contain the pattern it tests.
 
 ## Network access
 

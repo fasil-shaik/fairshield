@@ -241,7 +241,7 @@ describe('gateway security hardening', () => {
   describe('redaction', () => {
     it('redacts JWTs, Stripe, Slack, Google keys, bearer tokens and password forms', () => {
       const jwt =
-        'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U';
+        'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U'; // fairshield-ignore: FS-SEC-005
       const payload = {
         headers: `Authorization: Bearer ${jwt}`,
         stripe: 'sk_live_' + '4eC39HqLyjWDarjtT1zdp7dc',

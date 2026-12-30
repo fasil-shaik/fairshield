@@ -21,11 +21,6 @@ export const DEFAULT_IGNORE_PATTERNS: readonly string[] = [
   '.nuxt',
   '.cache',
   'vendor',
-  'tests',
-  'test',
-  '__tests__',
-  'fixtures',
-  'testdata',
   '*.min.js',
   '*.min.css',
 ];

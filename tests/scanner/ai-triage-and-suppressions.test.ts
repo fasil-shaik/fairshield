@@ -53,7 +53,7 @@ describe('scanner/ai-triage and suppressions', () => {
 
   it('redacts secrets before calling AI triage and never deletes findings', async () => {
     const fakeAws = 'AKIA' + 'IOSFODNN7EXAMPLE';
-    writeFileSync(join(dir, 'cfg.ts'), `const key = "${fakeAws}";\nconst password = "SuperSecretPassword123";\n`);
+    writeFileSync(join(dir, 'cfg.ts'), `const key = "${fakeAws}";\nconst password = "SuperSecretPassword123";\n`); // fairshield-ignore: FS-SEC-004
     const res = await scanPath(dir);
     expect(res.findings.length).toBeGreaterThanOrEqual(2);
 
@@ -90,7 +90,7 @@ describe('scanner/ai-triage and suppressions', () => {
     expect(triaged[0]?.triage?.verdict).toBe('likely_false_positive');
     expect(triaged[0]?.triage?.suggestedPatch).toBe('process.env.AWS_KEY');
 
-    expect(sanitizeSnippetForAi(`password = "mySecretValue999"`)).toContain('[REDACTED_SECRET]');
+    expect(sanitizeSnippetForAi(`password = "mySecretValue999"`)).toContain('[REDACTED_SECRET]'); // fairshield-ignore: FS-SEC-004
   });
 
   it('detects poisoned MCP tool descriptions (FS-MCP-003)', async () => {

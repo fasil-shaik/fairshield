@@ -2,6 +2,7 @@ import type { Finding } from '../../core/types.js';
 import { redactSnippet } from '../../core/secrets.js';
 import type { WalkedFile } from '../walker.js';
 import type { RegexRuleSpec } from './types.js';
+import { isTestPath } from './code-injection.js';
 
 /**
  * Files where a `curl ... | bash` line is actually executed: shell scripts,
@@ -31,7 +32,7 @@ export const INFRA_REGEX_RULES: readonly RegexRuleSpec[] = [
     title: 'Remote script piped directly into shell',
     message: 'Piping curl/wget output into sh/bash executes unverified remote code.',
     pattern: /\b(?:curl|wget)\b[^|\n]*\|\s*(?:ba)?sh\b/i,
-    fileFilter: isExecutableInfraFile,
+    fileFilter: (p) => isExecutableInfraFile(p) && !isTestPath(p),
     cwe: 'CWE-829',
     owasp: 'A08:2021',
     remediation: 'Download the artifact, verify its SHA-256 checksum/signature, and then execute it.',

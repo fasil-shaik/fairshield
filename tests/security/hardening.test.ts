@@ -27,8 +27,8 @@ describe('security hardening (16-flaw fix)', () => {
 
   it('1: secrets never appear raw in findings or any report format', async () => {
     const fakeAws = 'AKIA' + 'IOSFODNN7EXAMPLE';
-    const fakeJwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturepart123';
-    writeFileSync(join(dir, 'cfg.ts'), `const k = "${fakeAws}";\nconst t = "${fakeJwt}";\nconst password = "SuperSecretPassword123";\n`);
+    const fakeJwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturepart123'; // fairshield-ignore: FS-SEC-005
+    writeFileSync(join(dir, 'cfg.ts'), `const k = "${fakeAws}";\nconst t = "${fakeJwt}";\nconst password = "SuperSecretPassword123";\n`); // fairshield-ignore: FS-SEC-004
     const res = await scanPath(dir);
     expect(res.findings.length).toBeGreaterThanOrEqual(3);
     for (const format of ['console', 'json', 'sarif', 'html'] as const) {

@@ -72,16 +72,29 @@ describe('scanner hardening', () => {
   });
 
   it('lets a user re-enable a default ignore with a negation', async () => {
-    mkdirSync(join(dir, 'tests'), { recursive: true });
-    writeFileSync(join(dir, 'tests', 'a.js'), 'eval(x);\n');
+    mkdirSync(join(dir, 'coverage'), { recursive: true });
+    writeFileSync(join(dir, 'coverage', 'a.js'), 'eval(x);\n');
     writeFileSync(
       join(dir, 'fairshield.config.json'),
-      JSON.stringify({ scanner: { ignorePatterns: ['!tests'] } }),
+      JSON.stringify({ scanner: { ignorePatterns: ['!coverage'] } }),
     );
 
     const config = loadConfig(dir);
     const res = await scanPath(dir, { config });
-    expect(res.findings.some((f) => f.file === 'tests/a.js')).toBe(true);
+    expect(res.findings.some((f) => f.file === 'coverage/a.js')).toBe(true);
+  });
+
+  it('scans test paths for secrets but not for injection patterns', async () => {
+    mkdirSync(join(dir, 'tests'), { recursive: true });
+    writeFileSync(
+      join(dir, 'tests', 'fixture.ts'),
+      ['const fakeAws = "AKIA' + 'IOSFODNN7EXAMPLE";', 'eval(untrusted);'].join('\n'),
+    );
+
+    const res = await scanPath(dir);
+    const inFixture = res.findings.filter((f) => f.file === 'tests/fixture.ts');
+    expect(inFixture.some((f) => f.ruleId === 'FS-SEC-001')).toBe(true);
+    expect(inFixture.some((f) => f.ruleId.startsWith('FS-INJ-'))).toBe(false);
   });
 
   it('maps OSV advisories from CVSS instead of calling every severity array high', () => {

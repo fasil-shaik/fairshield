@@ -189,25 +189,32 @@ repo instead of a 404.
   rewriting it, so the history of the decisions stays readable.
 - **Nothing outside this repo.**
 
-## Needs your decision
+## Decisions taken
 
-1. **Push access.** Done: a fine-grained token `fairshield-agent-push` was
-   created on your account, scoped to `fasil-shaik/fairshield` only, Contents
-   read and write, Metadata read, expiring 30 Dec 2027. It is saved in the vault
-   as "GitHub PAT (Fasil fairshield)". Delete it when you no longer want it.
-2. **Pull request #1.** Merged, see the section below.
-3. **SECURITY.md reporting address.** I used GitHub private advisories and a
-   "ask for a private channel in an issue" fallback, and did not publish your
-   email address there. Say the word if you want an address listed instead.
-4. **Test directories are ignored by default.** That is what makes a self-scan
-   clean and quiet, and `!tests` re-enables them per config. If you would rather
-   scan tests by default and live with the fixture noise, it is a one-line
-   change.
-5. **Semgrep.** Off unless a local rule file exists. If you would rather have
-   `--config auto` (which uploads code to Semgrep) as the default, that is a
-   deliberate reversal of a security fix, so it needs your call, not mine.
-6. **Rate limits.** Still in memory and per process, now documented. If you want
-   them shared across processes, that needs a store, which means a dependency.
+All four open questions were decided on 2026-12-30. Recorded here so they do not
+reappear as "still open" later.
+
+1. **Push access.** A fine-grained token `fairshield-agent-push` was created on
+   your account, scoped to `fasil-shaik/fairshield` only, Contents read and
+   write, Metadata read, expiring 30 Dec 2027. It is in the vault as "GitHub PAT
+   (Fasil fairshield)". Delete it when you no longer want it.
+2. **SECURITY.md reporting route: GitHub advisories only, no email address.**
+   A personal address on a public repo collects spam. SECURITY.md now says the
+   advisory link is the private route and that a public issue is not.
+3. **Test directories: scanned, for secrets only.** A secret committed in a test
+   is still a leaked secret, so the secrets rules apply to test and fixture
+   paths. The code-injection and dangerous-command rules skip those paths,
+   because a test that exercises a rule has to contain the pattern it tests.
+   README and SECURITY.md both say this. The self-scan stays clean: the test
+   fixtures that carry literal fake keys mark those lines with
+   `fairshield-ignore`.
+4. **Semgrep: offline by default, unchanged.** It runs only with a local
+   `fairshield-semgrep.yml` or `.fairshield/semgrep.yml`. `--config auto`, which
+   uploads code to Semgrep, needs the explicit `--semgrep-remote-registry` flag,
+   documented in the README scan options and in the SECURITY.md network section.
+5. **Shared rate-limit store: out of scope.** Limits stay in memory and per
+   process. README and SECURITY.md state it as a known limitation with the
+   workaround (one gateway per budget, or a shared limiter in front).
 
 ## Pull request #1
 
